@@ -1,0 +1,48 @@
+-- CLOUDVAULT SM — Portable PostgreSQL + Row Level Security (RLS) Reference Migration
+-- Note: In AI Studio Cloud SQL, schema creation is applied via Drizzle Kit (src/db/schema.ts).
+-- This migration documents equivalent RLS policies for external Supabase / PostgreSQL deployments.
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- Example RLS enablement (Supabase Auth uid mapping)
+-- ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE folders ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE files ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE file_blobs ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE file_versions ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE file_shares ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE share_access_logs ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE user_activity ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE ai_messages ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE search_history ENABLE ROW LEVEL SECURITY;
+
+-- Owner-only isolation examples:
+-- CREATE POLICY "users_own_profile" ON users
+--   FOR ALL USING (uid = auth.uid()::text) WITH CHECK (uid = auth.uid()::text);
+--
+-- CREATE POLICY "folders_owner_all" ON folders
+--   FOR ALL USING (owner_id IN (SELECT id FROM users WHERE uid = auth.uid()::text));
+--
+-- CREATE POLICY "files_owner_all" ON files
+--   FOR ALL USING (owner_id IN (SELECT id FROM users WHERE uid = auth.uid()::text));
+--
+-- CREATE POLICY "files_shared_read" ON files
+--   FOR SELECT USING (
+--     EXISTS (
+--       SELECT 1 FROM file_shares fs
+--       WHERE fs.file_id = files.id
+--         AND fs.is_revoked = FALSE
+--         AND (fs.expires_at IS NULL OR fs.expires_at > NOW())
+--         AND fs.shared_with_user_id IN (SELECT id FROM users WHERE uid = auth.uid()::text)
+--     )
+--   );
+--
+-- CREATE POLICY "versions_owner_all" ON file_versions
+--   FOR ALL USING (owner_id IN (SELECT id FROM users WHERE uid = auth.uid()::text));
+--
+-- CREATE POLICY "notifications_owner_all" ON notifications
+--   FOR ALL USING (user_id IN (SELECT id FROM users WHERE uid = auth.uid()::text));
+--
+-- CREATE POLICY "ai_messages_owner_all" ON ai_messages
+--   FOR ALL USING (user_id IN (SELECT id FROM users WHERE uid = auth.uid()::text));
