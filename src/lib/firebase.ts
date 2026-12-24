@@ -9,12 +9,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const resolvedFirebaseConfig = {
   ...firebaseConfig,
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || firebaseConfig.apiKey,
-  // Redirect sign-in must use the app's own origin on Vercel so browsers do
-  // not partition Firebase's redirect state as third-party storage.
-  authDomain:
-    typeof window !== 'undefined' && window.location.hostname === 'cloudvault-sm.vercel.app'
-      ? window.location.hostname
-      : import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || firebaseConfig.authDomain,
+  // Use the Firebase-hosted auth domain for popup sign-in. A deployment
+  // override to the Vercel host can leave Firebase's auth handler in a
+  // redirect loop when the host proxy is not configured.
+  authDomain: firebaseConfig.authDomain,
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || firebaseConfig.projectId,
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || firebaseConfig.storageBucket,
   messagingSenderId:

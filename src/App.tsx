@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -504,22 +502,6 @@ function CloudVaultApp() {
 
   // Auth listener
   useEffect(() => {
-    // Let Firebase finish its default browser-auth initialization without
-    // waiting on a separate persistence mutation. A stalled persistence write
-    // must not hold the entire app behind the boot screen.
-    void getRedirectResult(auth)
-      .then((credential) => {
-        if (credential?.user) {
-          setUser(credential.user);
-          setProfile(createSessionProfile(credential.user));
-          setAuthReady(true);
-        }
-      })
-      .catch((err: unknown) => {
-        const code = (err as { code?: string })?.code || '';
-        setAuthError(getSignInErrorMessage(code, err));
-      });
-
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);
@@ -578,14 +560,6 @@ function CloudVaultApp() {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-closed-by-user') {
         setAuthError('Sign-in window was closed before completing authentication.');
-      } else if (code === 'auth/popup-blocked') {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          const redirectCode = (redirectErr as { code?: string })?.code || '';
-          setAuthError(getSignInErrorMessage(redirectCode, redirectErr));
-        }
       } else {
         setAuthError(getSignInErrorMessage(code, err));
       }
@@ -603,6 +577,9 @@ function CloudVaultApp() {
     }
     if (code === 'auth/network-request-failed') {
       return 'Firebase could not reach Google. Check your connection and try again.';
+    }
+    if (code === 'auth/popup-blocked') {
+      return 'Your browser blocked the Google sign-in window. Allow pop-ups for cloudvault-sm.vercel.app, then try again.';
     }
     return error instanceof Error ? error.message : 'Unable to sign in right now.';
   }
