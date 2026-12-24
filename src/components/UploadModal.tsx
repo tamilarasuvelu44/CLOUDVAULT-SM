@@ -1,360 +1,358 @@
-import { useRef, useState, type DragEvent } from 'react';
-import { UploadCloud, X, Lock, FileText, CheckCircle2, AlertCircle } from 'lucide-react';
-import type { FolderItem } from '../types/vault.ts';
-import { formatBytes } from '../lib/format.ts';
-import { auth } from '../lib/firebase.ts';
-import { encryptFileClientSide } from '../lib/client-crypto.ts';
+import { useRef, useState } from 'react';
+import { UploadCloud, X, Lock, CheckCircle2, AlertCircle, File as FileIcon } from 'lucide-react';
+import { MAX_FILE_SIZE_BYTES } from '../lib/crypto';
+import { formatBytes } from '../lib/validation';
+import { uploadVaultFile } from '../lib/vaultService';
+import { runMatchingAutomationsOnUpload } from '../lib/intelligenceService';
+import type { FolderRecord } from '../lib/types';
 
 interface UploadModalProps {
   open: boolean;
-  folders: FolderItem[];
-  defaultFolderId: number | null;
-  serverEncryptionEnabled: boolean;
+  folders: FolderRecord[];
+  defaultFolderId: string;
+  usedStorageBytes: number;
+  storageQuotaBytes: number;
+  aiConsent?: boolean;
   onClose: () => void;
   onComplete: (uploadedCount: number) => void;
-  onNotify: (kind: 'success' | 'error' | 'info', title: string) => void;
 }
 
-interface QueueEntry {
+interface QueueItem {
   id: string;
   file: File;
   progress: number;
-  status: 'queued' | 'encrypting' | 'uploading' | 'done' | 'error';
-  error?: string;
+  status: 'pending' | 'uploading' | 'done' | 'error';
+  label: string;
 }
 
 export function UploadModal({
   open,
   folders,
   defaultFolderId,
-  serverEncryptionEnabled,
+  usedStorageBytes,
+  storageQuotaBytes,
+  aiConsent = false,
   onClose,
   onComplete,
-  onNotify,
 }: UploadModalProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [dragging, setDragging] = useState(false);
-  const [folderId, setFolderId] = useState<string>(defaultFolderId ? String(defaultFolderId) : '');
-  const [encryptClient, setEncryptClient] = useState(false);
+  const uploadLockRef = useRef(false);
+  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [folderId, setFolderId] = useState(defaultFolderId || 'root');
+  const [enableEncryption, setEnableEncryption] = useState(false);
   const [passphrase, setPassphrase] = useState('');
-  const [queue, setQueue] = useState<QueueEntry[]>([]);
+  const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [networkError, setNetworkError] = useState('');
 
   if (!open) return null;
 
-  const appendFiles = (list: FileList | null) => {
-    if (!list || list.length === 0) return;
-    const added: QueueEntry[] = Array.from(list).map((file, idx) => ({
+  function addFiles(files: FileList | File[]) {
+    const arr = Array.from(files);
+    const next: QueueItem[] = arr.map((file, idx) => ({
       id: `${Date.now()}_${idx}_${file.name}`,
       file,
       progress: 0,
-      status: 'queued',
+      status: file.size > MAX_FILE_SIZE_BYTES ? 'error' : 'pending',
+      label: file.size > MAX_FILE_SIZE_BYTES ? 'Exceeds 8 MB limit' : 'Ready to upload',
     }));
-    setQueue((prev) => [...prev, ...added]);
-  };
+    setQueue((prev) => [...prev, ...next]);
+  }
 
-  const handleDrop = (e: DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    appendFiles(e.dataTransfer.files);
-  };
-
-  const removeEntry = (id: string) => {
+  function removeItem(id: string) {
     setQueue((prev) => prev.filter((item) => item.id !== id));
-  };
+  }
 
-  const startUpload = async () => {
-    if (queue.length === 0) return;
-    if (encryptClient && passphrase.length < 6) {
-      onNotify('error', 'Enter a passphrase of at least 6 characters for client-side encryption.');
+  async function startUpload() {
+    if (uploadLockRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setNetworkError('You are offline. Reconnect to the internet before uploading files.');
       return;
     }
-
-    await auth.authStateReady();
-    const user = auth.currentUser;
-    if (!user) {
-      onNotify('error', 'Please sign in before uploading files.');
+    if (enableEncryption && passphrase.trim().length < 6) {
       return;
     }
+    const eligible = queue.filter((q) => q.status === 'pending');
+    if (eligible.length === 0) return;
 
+    setNetworkError('');
+    uploadLockRef.current = true;
     setUploading(true);
+    let currentUsed = usedStorageBytes;
     let successCount = 0;
 
-    for (const entry of queue) {
-      if (entry.status === 'done') continue;
-      try {
-        const token = await user.getIdToken();
-        const formData = new FormData();
-
-        if (encryptClient) {
-          setQueue((prev) =>
-            prev.map((q) => (q.id === entry.id ? { ...q, status: 'encrypting', progress: 10 } : q)),
-          );
-          const enc = await encryptFileClientSide(entry.file, passphrase);
-          formData.append('file', enc.encryptedBlob, entry.file.name);
-          formData.append('clientEncrypted', 'true');
-          formData.append('encryptionIv', enc.ivBase64);
-          formData.append('encryptionSalt', enc.saltBase64);
-          formData.append('originalName', entry.file.name);
-          formData.append('originalMimeType', entry.file.type || 'application/octet-stream');
-          formData.append('originalSizeBytes', String(entry.file.size));
-        } else {
-          formData.append('file', entry.file);
-          formData.append('originalName', entry.file.name);
-        }
-
-        if (folderId) {
-          formData.append('folderId', folderId);
-        }
-
+    try {
+      for (const item of eligible) {
         setQueue((prev) =>
-          prev.map((q) => (q.id === entry.id ? { ...q, status: 'uploading', progress: 20 } : q)),
+          prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', label: 'Starting...' } : q)),
         );
-
-        await new Promise<void>((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open('POST', '/api/files/upload');
-          xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-          xhr.upload.onprogress = (evt) => {
-            if (evt.lengthComputable) {
-              const pct = Math.min(96, Math.round((evt.loaded / evt.total) * 100));
+        try {
+          const uploadedRecord = await uploadVaultFile({
+            file: item.file,
+            folderId: folderId || 'root',
+            encryptPassphrase: enableEncryption ? passphrase.trim() : undefined,
+            usedStorageBytes: currentUsed,
+            storageQuotaBytes,
+            onProgress: (progress, label) => {
               setQueue((prev) =>
-                prev.map((q) => (q.id === entry.id ? { ...q, progress: pct } : q)),
+                prev.map((q) => (q.id === item.id ? { ...q, progress, label } : q)),
               );
-            }
-          };
-          xhr.onload = () => {
-            if (xhr.status >= 200 && xhr.status < 300) {
-              resolve();
-            } else {
-              try {
-                const parsed = JSON.parse(xhr.responseText);
-                reject(new Error(parsed.error || `Upload failed (${xhr.status})`));
-              } catch {
-                reject(new Error(`Upload failed (${xhr.status})`));
-              }
-            }
-          };
-          xhr.onerror = () => reject(new Error('Network error while uploading file.'));
-          xhr.send(formData);
-        });
-
-        setQueue((prev) =>
-          prev.map((q) => (q.id === entry.id ? { ...q, status: 'done', progress: 100 } : q)),
-        );
-        successCount += 1;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Upload failed';
-        setQueue((prev) =>
-          prev.map((q) => (q.id === entry.id ? { ...q, status: 'error', error: msg } : q)),
-        );
+            },
+          });
+          currentUsed += item.file.size;
+          successCount += 1;
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, progress: 100, status: 'done', label: 'Saved to vault' } : q)),
+          );
+          if (!enableEncryption && uploadedRecord) {
+            void runMatchingAutomationsOnUpload(uploadedRecord, aiConsent);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Upload failed';
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'error', label: msg } : q)),
+          );
+        }
       }
+    } finally {
+      uploadLockRef.current = false;
+      setUploading(false);
     }
 
-    setUploading(false);
     if (successCount > 0) {
-      onNotify(
-        'success',
-        `Uploaded ${successCount} file${successCount === 1 ? '' : 's'} to your vault.`,
-      );
       onComplete(successCount);
     }
-  };
+  }
 
-  const handleClose = () => {
+  function handleResetAndClose() {
     if (uploading) return;
+    setNetworkError('');
     setQueue([]);
     setPassphrase('');
+    setEnableEncryption(false);
     onClose();
-  };
+  }
+
+  const pendingCount = queue.filter((q) => q.status === 'pending').length;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0F17]/50 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="upload-modal-title"
+      onClick={handleResetAndClose}
     >
-      <div className="w-full max-w-xl rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#E5E8EE] dark:border-[#1F2937]">
+      <div
+        className="cv-animate-in w-full max-w-xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <h2 id="upload-modal-title" className="font-display text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-              Upload files
+            <h2 id="upload-modal-title" className="font-display font-bold text-lg">
+              Upload Files
             </h2>
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-              Max 10 MB per file · PDF, DOCX, TXT, CSV, JSON, XLSX, PPTX, Images, Audio, Video, ZIP
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              {formatBytes(Math.max(0, storageQuotaBytes - usedStorageBytes))} available · Max 8 MB per file
             </p>
           </div>
           <button
             type="button"
-            onClick={handleClose}
+            onClick={handleResetAndClose}
             disabled={uploading}
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
             aria-label="Close upload dialog"
-            className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
+        <div className="p-6 space-y-5 max-h-[72vh] overflow-y-auto">
+          {/* Drag and drop zone */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
               setDragging(true);
             }}
             onDragLeave={() => setDragging(false)}
-            onDrop={handleDrop}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files);
+            }}
             onClick={() => inputRef.current?.click()}
-            className={`rounded-xl border border-dashed p-8 text-center cursor-pointer transition-colors ${
+            className={`rounded-xl border-2 border-dashed p-7 text-center transition-colors cursor-pointer ${
               dragging
-                ? 'border-[#2B50EC] bg-[#2B50EC]/5'
-                : 'border-[#CBD5E1] dark:border-[#334155] hover:border-[#2B50EC] bg-[#F8FAFC] dark:bg-[#0D131F]'
+                ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40'
+                : 'border-slate-300 dark:border-slate-700 hover:border-blue-400 bg-slate-50/70 dark:bg-[#070D24]'
             }`}
           >
+            <UploadCloud className="w-9 h-9 mx-auto text-blue-600 dark:text-sky-400" />
+            <p className="mt-2.5 text-sm font-semibold">
+              Drag and drop files here, or click to browse
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              PDF, DOCX, TXT, XLSX, PPTX, CSV, JSON, images, audio, video, ZIP, and code files
+            </p>
             <input
               ref={inputRef}
               type="file"
               multiple
               className="hidden"
               onChange={(e) => {
-                appendFiles(e.target.files);
+                if (e.target.files?.length) addFiles(e.target.files);
                 e.target.value = '';
               }}
             />
-            <UploadCloud className="w-8 h-8 text-[#2B50EC] dark:text-[#5B7CFA] mx-auto mb-3" aria-hidden="true" />
-            <p className="text-sm font-medium text-[#0F172A] dark:text-[#F1F5F9]">
-              Drop files here or click to browse
-            </p>
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1">
-              Multiple files supported · SHA-256 verified on upload
-            </p>
           </div>
 
-          <div className="grid sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label htmlFor="upload-folder" className="block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+          {/* Destination folder */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="upload-folder" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                 Destination folder
               </label>
               <select
                 id="upload-folder"
                 value={folderId}
                 onChange={(e) => setFolderId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#0D131F] text-sm"
+                disabled={uploading}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D24] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
-                <option value="">My Files (Root)</option>
-                {folders.map((f) => (
-                  <option key={f.id} value={String(f.id)}>
-                    {f.name}
-                  </option>
-                ))}
+                <option value="root">My Files (Root)</option>
+                {folders
+                  .filter((f) => !f.isTrashed)
+                  .map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
               </select>
             </div>
 
-            <div className="space-y-1.5">
-              <span className="block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
-                Protection mode
-              </span>
-              <label className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#0D131F] text-sm cursor-pointer">
+            <div className="flex flex-col justify-end">
+              <label className="inline-flex items-center gap-2.5 text-sm font-medium cursor-pointer py-2">
                 <input
                   type="checkbox"
-                  checked={encryptClient}
-                  onChange={(e) => setEncryptClient(e.target.checked)}
-                  className="rounded border-[#CBD5E1] text-[#2B50EC] focus:ring-[#2B50EC]"
+                  checked={enableEncryption}
+                  onChange={(e) => setEnableEncryption(e.target.checked)}
+                  disabled={uploading}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                 />
-                <Lock className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
-                <span className="truncate">Encrypt in browser</span>
+                <Lock className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                <span>Encrypt with AES-256-GCM</span>
               </label>
             </div>
           </div>
 
-          {encryptClient ? (
-            <div className="space-y-1.5 p-3.5 rounded-lg bg-[#F8FAFC] dark:bg-[#0D131F] border border-[#E5E8EE] dark:border-[#1F2937]">
-              <label htmlFor="client-pass" className="block text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9]">
-                AES-256-GCM encryption passphrase
+          {enableEncryption && (
+            <div className="rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 p-4 space-y-2">
+              <label htmlFor="upload-passphrase" className="block text-xs font-semibold text-sky-900 dark:text-sky-200">
+                Client-side encryption passphrase (minimum 6 characters)
               </label>
               <input
-                id="client-pass"
+                id="upload-passphrase"
                 type="password"
+                autoComplete="new-password"
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
-                placeholder="Minimum 6 characters (kept only in your browser)"
-                className="w-full px-3 py-2 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#111827] text-sm"
+                placeholder="Enter a passphrase you will remember..."
+                disabled={uploading}
+                className="w-full rounded-lg border border-sky-300 dark:border-sky-800 bg-white dark:bg-[#070D24] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
               />
-              <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                Encrypted locally with PBKDF2-SHA256 before leaving your device. Server AI search and preview will not read this file unless you unlock it.
+              <p className="text-xs text-sky-800/80 dark:text-sky-300/80">
+                Your file is encrypted in your browser before upload. CLOUDVAULT SM never stores this passphrase.
               </p>
             </div>
-          ) : (
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-              {serverEncryptionEnabled
-                ? 'Standard uploads are encrypted at rest with AES-256-GCM and verified with SHA-256.'
-                : 'Standard uploads are verified with SHA-256 integrity checksums. Enable "Encrypt in browser" for zero-knowledge AES-256-GCM encryption.'}
-            </p>
           )}
 
+          {/* Queue */}
           {queue.length > 0 && (
-            <div className="divide-y divide-[#E5E8EE] dark:divide-[#1F2937] border border-[#E5E8EE] dark:border-[#1F2937] rounded-lg">
-              {queue.map((item) => (
-                <div key={item.id} className="px-3.5 py-2.5 flex items-center gap-3">
-                  <FileText className="w-4 h-4 text-[#64748B] shrink-0" aria-hidden="true" />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-medium truncate">{item.file.name}</span>
-                      <span className="font-mono tabular-nums text-[#64748B] shrink-0">
-                        {formatBytes(item.file.size)}
-                      </span>
-                    </div>
-                    {item.status === 'error' ? (
-                      <p className="text-[11px] text-[#DC2626] mt-0.5 flex items-center gap-1">
-                        <AlertCircle className="w-3 h-3 shrink-0" />
-                        <span className="truncate">{item.error}</span>
-                      </p>
-                    ) : item.status === 'done' ? (
-                      <p className="text-[11px] text-[#16A34A] mt-0.5 flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3 shrink-0" />
-                        <span>Uploaded</span>
-                      </p>
+            <div className="space-y-2.5">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Selected files ({queue.length})
+              </p>
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+                {queue.map((item) => (
+                  <div key={item.id} className="p-3 flex items-center gap-3">
+                    {item.status === 'done' ? (
+                      <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
+                    ) : item.status === 'error' ? (
+                      <AlertCircle className="w-5 h-5 text-rose-500 shrink-0" />
                     ) : (
-                      <div className="h-1.5 w-full rounded-full bg-[#E5E8EE] dark:bg-[#1F2937] mt-1.5 overflow-hidden">
-                        <div
-                          className="h-full bg-[#2B50EC] transition-[width] duration-150"
-                          style={{ width: `${item.progress}%` }}
-                        />
+                      <FileIcon className="w-5 h-5 text-slate-400 shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-medium truncate">{item.file.name}</p>
+                        <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                          {formatBytes(item.file.size)}
+                        </span>
                       </div>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <div className="flex-1 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-200 ${
+                              item.status === 'error'
+                                ? 'bg-rose-500'
+                                : item.status === 'done'
+                                  ? 'bg-emerald-500'
+                                  : 'bg-blue-600'
+                            }`}
+                            style={{ width: `${item.progress}%` }}
+                          />
+                        </div>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 max-w-[160px] truncate">
+                          {item.label}
+                        </span>
+                      </div>
+                    </div>
+                    {!uploading && item.status !== 'done' && (
+                      <button
+                        type="button"
+                        onClick={() => removeItem(item.id)}
+                        className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        aria-label={`Remove ${item.file.name}`}
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
                     )}
                   </div>
-                  {item.status !== 'uploading' && item.status !== 'encrypting' && (
-                    <button
-                      type="button"
-                      onClick={() => removeEntry(item.id)}
-                      aria-label={`Remove ${item.file.name}`}
-                      className="text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] p-1"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              ))}
+                ))}
+              </div>
+            </div>
+          )}
+          {networkError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-700 dark:text-amber-300 flex items-center gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{networkError}</span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-[#E5E8EE] dark:border-[#1F2937] bg-[#F8FAFC] dark:bg-[#0D131F]">
+        <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-3">
           <button
             type="button"
-            onClick={handleClose}
+            onClick={handleResetAndClose}
             disabled={uploading}
-            className="px-4 py-2 rounded-lg text-sm font-medium text-[#475569] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9]"
+            className="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
           >
-            {queue.some((q) => q.status === 'done') && !uploading ? 'Close' : 'Cancel'}
+            Close
           </button>
           <button
             type="button"
-            disabled={uploading || queue.filter((q) => q.status !== 'done').length === 0}
-            onClick={() => void startUpload()}
-            className="px-4 py-2 rounded-lg bg-[#2B50EC] hover:bg-[#2342C7] text-white text-sm font-medium disabled:opacity-50 transition-colors"
+            onClick={startUpload}
+            disabled={
+              uploading ||
+              pendingCount === 0 ||
+              (enableEncryption && passphrase.trim().length < 6)
+            }
+            className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50"
           >
-            {uploading ? 'Uploading…' : `Upload ${queue.filter((q) => q.status !== 'done').length || ''} file${queue.filter((q) => q.status !== 'done').length === 1 ? '' : 's'}`}
+            {uploading ? 'Uploading...' : `Upload ${pendingCount > 0 ? `(${pendingCount})` : ''}`}
           </button>
         </div>
       </div>

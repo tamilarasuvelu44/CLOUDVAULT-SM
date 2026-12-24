@@ -1,768 +1,843 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useMemo, useState } from 'react';
 import {
   FolderPlus,
   Folder,
-  FileText,
+  UploadCloud,
+  Grid2x2,
+  List,
   Star,
   Trash2,
   RotateCcw,
+  Share2,
   Copy,
-  Pencil,
+  Edit3,
   FolderInput,
-  Search,
-  Upload,
   Lock,
-  Sparkles,
-  Download,
   ChevronRight,
+  Search,
   ChevronLeft,
 } from 'lucide-react';
-import type { FileItem, FolderItem } from '../types/vault.ts';
-import { authFetch } from '../lib/firebase.ts';
+import type { FileCategory, FolderRecord, VaultFileRecord } from '../lib/types';
+import { formatBytes, formatRelativeDate } from '../lib/validation';
 import {
-  CATEGORY_OPTIONS,
-  encryptionLabel,
-  formatBytes,
-  formatShortDate,
-  triggerBlobDownload,
-} from '../lib/format.ts';
+  copyFile,
+  createFolder,
+  deleteFilePermanently,
+  deleteFolderPermanently,
+  moveFile,
+  renameFile,
+  renameFolder,
+  setFileTrashed,
+  setFolderTrashed,
+  toggleStarFile,
+} from '../lib/vaultService';
+import { FileTypeIcon } from './FileTypeIcon';
+
+type FilesMode = 'my-files' | 'recent' | 'starred' | 'trash';
 
 interface FilesViewProps {
-  mode: 'all' | 'recent' | 'starred' | 'trash';
-  folders: FolderItem[];
-  activeFolderId: number | null;
-  refreshTick: number;
-  onChangeFolder: (folderId: number | null) => void;
-  onFoldersChanged: () => void;
-  onFilesChanged: () => void;
+  mode: FilesMode;
+  files: VaultFileRecord[];
+  folders: FolderRecord[];
+  currentFolderId: string;
+  searchFilter: string;
+  onChangeFolder: (folderId: string) => void;
   onOpenUpload: () => void;
-  onSelectFile: (fileId: number) => void;
-  onNotify: (kind: 'success' | 'error' | 'info', title: string) => void;
+  onSelectFile: (file: VaultFileRecord) => void;
+  onOpenShare: (file: VaultFileRecord) => void;
+  onNotify: (tone: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
+  onRefresh: () => void;
 }
+
+const PAGE_SIZE = 12;
 
 export function FilesView({
   mode,
+  files,
   folders,
-  activeFolderId,
-  refreshTick,
+  currentFolderId,
+  searchFilter,
   onChangeFolder,
-  onFoldersChanged,
-  onFilesChanged,
   onOpenUpload,
   onSelectFile,
+  onOpenShare,
   onNotify,
+  onRefresh,
 }: FilesViewProps) {
-  const [files, setFiles] = useState<FileItem[]>([]);
-  const [total, setTotal] = useState(0);
+  const [viewLayout, setViewLayout] = useState<'list' | 'grid'>('list');
+  const [sortBy, setSortBy] = useState<'updated' | 'name' | 'size'>('updated');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [localFilter, setLocalFilter] = useState('');
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [category, setCategory] = useState<string>('All');
-  const [search, setSearch] = useState('');
-  const [sort, setSort] = useState<'createdAt' | 'name' | 'size' | 'category'>('createdAt');
-  const [order, setOrder] = useState<'asc' | 'desc'>('desc');
 
-  // Inline dialogs
-  const [showNewFolder, setShowNewFolder] = useState(false);
+  // Folder create & rename modals
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
-  const [renameTarget, setRenameTarget] = useState<FileItem | null>(null);
+  const [renamingFile, setRenamingFile] = useState<VaultFileRecord | null>(null);
+  const [renamingFolder, setRenamingFolder] = useState<FolderRecord | null>(null);
   const [renameValue, setRenameValue] = useState('');
-  const [moveTarget, setMoveTarget] = useState<FileItem | null>(null);
-  const [moveFolderId, setMoveFolderId] = useState<string>('');
-  const [deleteTarget, setDeleteTarget] = useState<FileItem | null>(null);
-  const [folderDeleteTarget, setFolderDeleteTarget] = useState<FolderItem | null>(null);
+  const [movingFile, setMovingFile] = useState<VaultFileRecord | null>(null);
+  const [moveTarget, setMoveTarget] = useState('root');
+  const [busyId, setBusyId] = useState('');
 
-  const PAGE_SIZE = 20;
+  const effectiveQuery = (localFilter || searchFilter).trim().toLowerCase();
 
-  const fetchFiles = useCallback(async () => {
-    setLoading(true);
-    try {
-      const qs = new URLSearchParams({
-        view: mode,
-        category,
-        sort,
-        order,
-        page: String(page),
-        limit: String(PAGE_SIZE),
-      });
-      if (search.trim()) qs.set('search', search.trim());
-      if (mode === 'all') {
-        qs.set('folderId', activeFolderId === null ? '' : String(activeFolderId));
-      }
-      const res = await authFetch(`/api/files?${qs.toString()}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load files.');
-      setFiles(data.files || []);
-      setTotal(Number(data.total || 0));
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Unable to load files.');
-    } finally {
-      setLoading(false);
+  const activeFolders = useMemo(() => {
+    if (mode === 'trash') return folders.filter((f) => f.isTrashed);
+    if (mode !== 'my-files') return [];
+    return folders.filter((f) => !f.isTrashed && f.parentId === currentFolderId);
+  }, [folders, mode, currentFolderId]);
+
+  // Breadcrumbs for my-files
+  const breadcrumbs = useMemo(() => {
+    if (mode !== 'my-files' || currentFolderId === 'root') return [];
+    const trail: FolderRecord[] = [];
+    let cursor: string | undefined = currentFolderId;
+    const map = new Map(folders.map((f) => [f.id, f]));
+    let guard = 0;
+    while (cursor && cursor !== 'root' && guard < 10) {
+      const f = map.get(cursor);
+      if (!f) break;
+      trail.unshift(f);
+      cursor = f.parentId;
+      guard++;
     }
-  }, [mode, category, sort, order, page, search, activeFolderId, onNotify]);
+    return trail;
+  }, [folders, mode, currentFolderId]);
 
-  useEffect(() => {
-    setPage(1);
-  }, [mode, category, activeFolderId, search]);
+  const filteredFiles = useMemo(() => {
+    let list = files.filter((f) => {
+      if (mode === 'trash') return f.isTrashed;
+      if (f.isTrashed) return false;
+      if (mode === 'starred') return f.isStarred;
+      if (mode === 'my-files') return f.folderId === currentFolderId;
+      return true; // recent
+    });
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void fetchFiles();
-    }, search ? 200 : 0);
-    return () => window.clearTimeout(timer);
-  }, [fetchFiles, refreshTick, search]);
+    if (categoryFilter !== 'all') {
+      list = list.filter((f) => f.category === (categoryFilter as FileCategory));
+    }
 
-  const handleCreateFolder = async (e: FormEvent) => {
+    if (effectiveQuery) {
+      list = list.filter(
+        (f) =>
+          f.name.toLowerCase().includes(effectiveQuery) ||
+          f.aiCategory.toLowerCase().includes(effectiveQuery) ||
+          f.aiKeywords.some((k) => k.toLowerCase().includes(effectiveQuery)),
+      );
+    }
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'name') return a.name.localeCompare(b.name);
+      if (sortBy === 'size') return b.sizeBytes - a.sizeBytes;
+      const ta = a.updatedAt?.toDate?.()?.getTime() ?? a.createdAt?.toDate?.()?.getTime() ?? 0;
+      const tb = b.updatedAt?.toDate?.()?.getTime() ?? b.createdAt?.toDate?.()?.getTime() ?? 0;
+      return tb - ta;
+    });
+  }, [files, mode, currentFolderId, categoryFilter, effectiveQuery, sortBy]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredFiles.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = filteredFiles.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  const heading =
+    mode === 'my-files'
+      ? 'My Files'
+      : mode === 'recent'
+        ? 'Recent Files'
+        : mode === 'starred'
+          ? 'Starred Files'
+          : 'Trash';
+
+  async function handleCreateFolder(e: React.FormEvent) {
     e.preventDefault();
     if (!newFolderName.trim()) return;
     try {
-      const res = await authFetch('/api/folders', {
-        method: 'POST',
-        body: JSON.stringify({ name: newFolderName.trim(), parentId: activeFolderId }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to create folder');
+      await createFolder(newFolderName.trim(), currentFolderId);
       setNewFolderName('');
-      setShowNewFolder(false);
-      onFoldersChanged();
-      onNotify('success', `Folder "${data.folder.name}" created.`);
+      setNewFolderOpen(false);
+      onNotify('success', 'Folder Created', 'Your folder is ready to organize files.');
+      onRefresh();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Unable to create folder.');
+      onNotify('error', 'Folder Error', err instanceof Error ? err.message : '');
     }
-  };
+  }
 
-  const handleDeleteFolder = async () => {
-    if (!folderDeleteTarget) return;
-    try {
-      const res = await authFetch(`/api/folders/${folderDeleteTarget.id}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Failed to delete folder');
-      if (activeFolderId === folderDeleteTarget.id) onChangeFolder(null);
-      setFolderDeleteTarget(null);
-      onFoldersChanged();
-      onFilesChanged();
-      onNotify('info', 'Folder deleted. Its files were moved to root.');
-    } catch {
-      onNotify('error', 'Unable to delete folder.');
-    }
-  };
-
-  const handleToggleStar = async (file: FileItem) => {
-    try {
-      const res = await authFetch(`/api/files/${file.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ isStarred: !file.isStarred }),
-      });
-      if (!res.ok) throw new Error('Failed');
-      void fetchFiles();
-      onFilesChanged();
-    } catch {
-      onNotify('error', 'Unable to update star status.');
-    }
-  };
-
-  const handleTrashToggle = async (file: FileItem, trash: boolean) => {
-    try {
-      const res = await authFetch(`/api/files/${file.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ isTrashed: trash }),
-      });
-      if (!res.ok) throw new Error('Failed');
-      void fetchFiles();
-      onFilesChanged();
-      onNotify('info', trash ? `Moved "${file.originalName}" to Trash.` : `Restored "${file.originalName}".`);
-    } catch {
-      onNotify('error', 'Unable to update file status.');
-    }
-  };
-
-  const handleCopy = async (file: FileItem) => {
-    try {
-      const res = await authFetch(`/api/files/${file.id}/copy`, { method: 'POST' });
-      if (!res.ok) throw new Error('Failed');
-      void fetchFiles();
-      onFilesChanged();
-      onNotify('success', `Copied "${file.originalName}".`);
-    } catch {
-      onNotify('error', 'Unable to copy file.');
-    }
-  };
-
-  const handleQuickDownload = async (file: FileItem) => {
-    if (file.encryptionMode === 'client-aes-256-gcm') {
-      onSelectFile(file.id);
-      onNotify('info', 'Enter your encryption passphrase in the file drawer to decrypt and download.');
-      return;
-    }
-    try {
-      const res = await authFetch(`/api/files/${file.id}/content?download=1`);
-      if (!res.ok) throw new Error('Download failed');
-      const blob = await res.blob();
-      triggerBlobDownload(blob, file.originalName);
-      onNotify('success', `Downloaded ${file.originalName}`);
-    } catch {
-      onNotify('error', 'Unable to download file.');
-    }
-  };
-
-  const handleRenameSubmit = async (e: FormEvent) => {
+  async function handleRenameSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!renameTarget || !renameValue.trim()) return;
+    if (!renameValue.trim()) return;
     try {
-      const res = await authFetch(`/api/files/${renameTarget.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ originalName: renameValue.trim() }),
-      });
-      if (!res.ok) throw new Error('Rename failed');
-      setRenameTarget(null);
-      void fetchFiles();
-      onFilesChanged();
-      onNotify('success', 'File renamed.');
-    } catch {
-      onNotify('error', 'Unable to rename file.');
+      if (renamingFile) {
+        await renameFile(renamingFile.id, renameValue.trim());
+        onNotify('success', 'File Renamed', `Renamed to "${renameValue.trim()}".`);
+        setRenamingFile(null);
+      } else if (renamingFolder) {
+        await renameFolder(renamingFolder.id, renameValue.trim());
+        onNotify('success', 'Folder Renamed', `Renamed to "${renameValue.trim()}".`);
+        setRenamingFolder(null);
+      }
+      onRefresh();
+    } catch (err) {
+      onNotify('error', 'Rename Failed', err instanceof Error ? err.message : '');
     }
-  };
+  }
 
-  const handleMoveSubmit = async (e: FormEvent) => {
+  async function handleMoveSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!moveTarget) return;
+    if (!movingFile) return;
     try {
-      const res = await authFetch(`/api/files/${moveTarget.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ folderId: moveFolderId ? Number(moveFolderId) : null }),
-      });
-      if (!res.ok) throw new Error('Move failed');
-      setMoveTarget(null);
-      void fetchFiles();
-      onFoldersChanged();
-      onFilesChanged();
-      onNotify('success', 'File moved.');
-    } catch {
-      onNotify('error', 'Unable to move file.');
+      await moveFile(movingFile.id, moveTarget, movingFile.name);
+      onNotify('success', 'File Moved', `"${movingFile.name}" was moved.`);
+      setMovingFile(null);
+      onRefresh();
+    } catch (err) {
+      onNotify('error', 'Move Failed', err instanceof Error ? err.message : '');
     }
-  };
+  }
 
-  const handlePermanentDelete = async () => {
-    if (!deleteTarget) return;
+  async function handleStar(file: VaultFileRecord) {
+    setBusyId(file.id);
     try {
-      const res = await authFetch(`/api/files/${deleteTarget.id}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Delete failed');
-      setDeleteTarget(null);
-      void fetchFiles();
-      onFilesChanged();
-      onNotify('info', 'File permanently deleted.');
-    } catch {
-      onNotify('error', 'Unable to delete file.');
+      await toggleStarFile(file.id, !file.isStarred);
+      onRefresh();
+    } catch (err) {
+      onNotify('error', 'Action Failed', err instanceof Error ? err.message : '');
+    } finally {
+      setBusyId('');
     }
-  };
+  }
 
-  const title =
-    mode === 'recent'
-      ? 'Recent files'
-      : mode === 'starred'
-        ? 'Starred files'
-        : mode === 'trash'
-          ? 'Trash'
-          : 'My files';
+  async function handleCopy(file: VaultFileRecord) {
+    setBusyId(file.id);
+    try {
+      await copyFile(file);
+      onNotify('success', 'File Duplicated', `Created a copy of "${file.name}".`);
+      onRefresh();
+    } catch (err) {
+      onNotify('error', 'Copy Failed', err instanceof Error ? err.message : '');
+    } finally {
+      setBusyId('');
+    }
+  }
 
-  const currentFolder = folders.find((f) => f.id === activeFolderId) || null;
-  const visibleFolders =
-    mode === 'all' ? folders.filter((f) => f.parentId === activeFolderId) : [];
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  async function handleTrashToggle(file: VaultFileRecord, trash: boolean) {
+    setBusyId(file.id);
+    try {
+      await setFileTrashed(file, trash);
+      onNotify('success', trash ? 'Moved to Trash' : 'File Restored', file.name);
+      onRefresh();
+    } catch (err) {
+      onNotify('error', 'Action Failed', err instanceof Error ? err.message : '');
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  async function handlePermanentDelete(file: VaultFileRecord) {
+    setBusyId(file.id);
+    try {
+      await deleteFilePermanently(file);
+      onNotify('success', 'Deleted Permanently', `"${file.name}" and its chunks were removed.`);
+      onRefresh();
+    } catch (err) {
+      onNotify('error', 'Delete Failed', err instanceof Error ? err.message : '');
+    } finally {
+      setBusyId('');
+    }
+  }
 
   return (
     <div className="space-y-5">
-      {/* Header & actions */}
+      {/* Header & Breadcrumbs */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
-            <button
-              type="button"
-              onClick={() => onChangeFolder(null)}
-              className="hover:text-[#0F172A] dark:hover:text-[#F1F5F9]"
-            >
-              {title}
-            </button>
-            {mode === 'all' && currentFolder && (
+          <div className="flex items-center gap-1.5 flex-wrap text-sm">
+            {mode === 'my-files' ? (
               <>
-                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="text-[#0F172A] dark:text-[#F1F5F9] font-medium">{currentFolder.name}</span>
+                <button
+                  type="button"
+                  onClick={() => onChangeFolder('root')}
+                  className={`font-display text-2xl font-bold tracking-tight cursor-pointer ${
+                    breadcrumbs.length === 0
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  My Files
+                </button>
+                {breadcrumbs.map((crumb, idx) => (
+                  <span key={crumb.id} className="inline-flex items-center gap-1.5">
+                    <ChevronRight className="w-4 h-4 text-slate-400" />
+                    <button
+                      type="button"
+                      onClick={() => onChangeFolder(crumb.id)}
+                      className={`font-display text-lg font-semibold cursor-pointer ${
+                        idx === breadcrumbs.length - 1
+                          ? 'text-slate-900 dark:text-white'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {crumb.name}
+                    </button>
+                  </span>
+                ))}
               </>
+            ) : (
+              <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                {heading}
+              </h1>
             )}
           </div>
-          <h1 className="font-display text-2xl font-semibold tracking-tight mt-0.5">
-            {mode === 'all' && currentFolder ? currentFolder.name : title}
-          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+            {filteredFiles.length} {filteredFiles.length === 1 ? 'file' : 'files'}
+            {activeFolders.length > 0 ? ` · ${activeFolders.length} folders` : ''}
+          </p>
         </div>
 
         {mode !== 'trash' && (
-          <div className="flex items-center gap-2.5 shrink-0">
-            {mode === 'all' && (
+          <div className="flex items-center gap-2 shrink-0">
+            {mode === 'my-files' && (
               <button
                 type="button"
-                onClick={() => setShowNewFolder((s) => !s)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#111827] text-xs font-medium hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B] whitespace-nowrap"
+                onClick={() => setNewFolderOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1633] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer whitespace-nowrap"
               >
-                <FolderPlus className="w-4 h-4" aria-hidden="true" />
-                <span>New folder</span>
+                <FolderPlus className="w-3.5 h-3.5" />
+                New Folder
               </button>
             )}
             <button
               type="button"
               onClick={onOpenUpload}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2B50EC] hover:bg-[#2342C7] text-white text-xs font-medium whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
-              <Upload className="w-4 h-4" aria-hidden="true" />
-              <span>Upload</span>
+              <UploadCloud className="w-3.5 h-3.5" />
+              Upload
             </button>
           </div>
         )}
       </div>
 
-      {/* Inline New Folder form */}
-      {showNewFolder && (
-        <form
-          onSubmit={handleCreateFolder}
-          className="p-4 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] flex flex-col sm:flex-row gap-2.5"
-        >
-          <input
-            type="text"
-            autoFocus
-            value={newFolderName}
-            onChange={(e) => setNewFolderName(e.target.value)}
-            placeholder="Folder name (e.g., Certificates, Project Assets)"
-            className="flex-1 px-3.5 py-2 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-[#F8FAFC] dark:bg-[#0D131F] text-sm"
-          />
-          <div className="flex gap-2">
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-lg bg-[#2B50EC] hover:bg-[#2342C7] text-white text-xs font-medium"
-            >
-              Create folder
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowNewFolder(false);
-                setNewFolderName('');
+      {/* Filter & Sort Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={localFilter}
+              onChange={(e) => {
+                setLocalFilter(e.target.value);
+                setPage(1);
               }}
-              className="px-3 py-2 rounded-lg text-xs text-[#64748B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9]"
-            >
-              Cancel
-            </button>
+              placeholder="Filter files..."
+              className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B122E] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 w-44 sm:w-56"
+            />
           </div>
-        </form>
-      )}
 
-      {/* Filter & search bar */}
-      <div className="flex flex-col md:flex-row gap-3 md:items-center justify-between">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by filename, summary, or keyword…"
-            className="w-full pl-9 pr-3 py-2 rounded-lg border border-[#E2E6EC] dark:border-[#1F2937] bg-white dark:bg-[#111827] text-sm focus:outline-none focus:ring-2 focus:ring-[#2B50EC]/25 focus:border-[#2B50EC]"
-          />
+          <select
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter by category"
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B122E] text-xs text-slate-800 dark:text-slate-200"
+          >
+            <option value="all">All types</option>
+            <option value="document">Documents</option>
+            <option value="image">Images</option>
+            <option value="spreadsheet">Spreadsheets</option>
+            <option value="presentation">Presentations</option>
+            <option value="code">Code &amp; JSON</option>
+            <option value="audio">Audio</option>
+            <option value="video">Video</option>
+            <option value="archive">Archives</option>
+          </select>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'updated' | 'name' | 'size')}
+            aria-label="Sort files"
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B122E] text-xs text-slate-800 dark:text-slate-200"
+          >
+            <option value="updated">Sort: Recent</option>
+            <option value="name">Sort: Name</option>
+            <option value="size">Sort: Size</option>
+          </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Filter by category"
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="px-3 py-2 rounded-lg border border-[#E2E6EC] dark:border-[#1F2937] bg-white dark:bg-[#111827] text-xs font-medium"
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setViewLayout('list')}
+            aria-label="List view"
+            className={`p-1.5 rounded-md cursor-pointer ${
+              viewLayout === 'list'
+                ? 'bg-white dark:bg-[#0B122E] text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
           >
-            {CATEGORY_OPTIONS.map((opt) => (
-              <option key={opt} value={opt}>
-                {opt === 'All' ? 'All types' : opt}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Sort files"
-            value={`${sort}:${order}`}
-            onChange={(e) => {
-              const [s, o] = e.target.value.split(':');
-              setSort(s as typeof sort);
-              setOrder(o as typeof order);
-            }}
-            className="px-3 py-2 rounded-lg border border-[#E2E6EC] dark:border-[#1F2937] bg-white dark:bg-[#111827] text-xs font-medium"
+            <List className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewLayout('grid')}
+            aria-label="Grid view"
+            className={`p-1.5 rounded-md cursor-pointer ${
+              viewLayout === 'grid'
+                ? 'bg-white dark:bg-[#0B122E] text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
           >
-            <option value="createdAt:desc">Newest first</option>
-            <option value="createdAt:asc">Oldest first</option>
-            <option value="name:asc">Name (A–Z)</option>
-            <option value="name:desc">Name (Z–A)</option>
-            <option value="size:desc">Largest first</option>
-            <option value="size:asc">Smallest first</option>
-          </select>
+            <Grid2x2 className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
       {/* Folders Grid */}
-      {visibleFolders.length > 0 && (
-        <section className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          {visibleFolders.map((folder) => (
+      {activeFolders.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {activeFolders.map((folder) => (
             <div
               key={folder.id}
-              className="group flex items-center justify-between gap-2 p-3.5 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] hover:border-[#CBD5E1] dark:hover:border-[#334155] transition-colors"
+              className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] px-4 py-3 flex items-center justify-between gap-2 hover:border-blue-400 dark:hover:border-sky-500/60 transition-colors"
             >
               <button
                 type="button"
-                onClick={() => onChangeFolder(folder.id)}
-                className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                onClick={() => (mode === 'trash' ? undefined : onChangeFolder(folder.id))}
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
               >
-                <Folder className="w-5 h-5 text-[#2B50EC] dark:text-[#5B7CFA] shrink-0" aria-hidden="true" />
-                <div className="min-w-0">
-                  <p className="text-sm font-medium truncate text-[#0F172A] dark:text-[#F1F5F9]">
-                    {folder.name}
-                  </p>
-                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8] font-mono tabular-nums">
-                    {folder.fileCount || 0} file{folder.fileCount === 1 ? '' : 's'}
-                  </p>
-                </div>
+                <Folder className="w-5 h-5 text-blue-600 dark:text-sky-400 shrink-0 fill-blue-600/15 dark:fill-sky-400/20" />
+                <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                  {folder.name}
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={() => setFolderDeleteTarget(folder)}
-                aria-label={`Delete folder ${folder.name}`}
-                className="opacity-70 group-hover:opacity-100 p-1.5 rounded-md text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEE2E2]/60 dark:hover:bg-[#451A1A]"
-              >
-                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100">
+                {mode === 'trash' ? (
+                  <>
+                    <button
+                      type="button"
+                      title="Restore folder"
+                      onClick={() => void setFolderTrashed(folder.id, false).then(onRefresh)}
+                      className="p-1 text-slate-500 hover:text-emerald-500 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete folder permanently"
+                      onClick={() => void deleteFolderPermanently(folder.id).then(onRefresh)}
+                      className="p-1 text-slate-500 hover:text-rose-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      title="Rename folder"
+                      onClick={() => {
+                        setRenamingFolder(folder);
+                        setRenameValue(folder.name);
+                      }}
+                      className="p-1 text-slate-500 hover:text-blue-500 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Move folder to Trash"
+                      onClick={() => void setFolderTrashed(folder.id, true).then(onRefresh)}
+                      className="p-1 text-slate-500 hover:text-rose-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           ))}
-        </section>
+        </div>
       )}
 
-      {/* Files Table */}
-      <section className="rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] overflow-hidden">
-        {loading ? (
-          <div className="p-6 space-y-3 animate-pulse">
-            {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-11 rounded bg-[#F1F5F9] dark:bg-[#1E293B]" />
-            ))}
-          </div>
-        ) : files.length === 0 ? (
-          <div className="px-6 py-14 text-center space-y-3">
-            <FileText className="w-8 h-8 text-[#94A3B8] mx-auto" aria-hidden="true" />
-            <p className="text-sm font-medium text-[#0F172A] dark:text-[#F1F5F9]">
-              {mode === 'trash'
-                ? 'Trash is empty'
-                : mode === 'starred'
-                  ? 'No starred files yet'
-                  : search
-                    ? 'No matching files found'
-                    : 'No files in this view'}
-            </p>
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8] max-w-sm mx-auto">
-              {mode === 'trash'
-                ? 'Deleted files stay here until you restore or permanently remove them.'
-                : mode === 'starred'
-                  ? 'Star important files to keep them accessible here.'
-                  : 'Upload files to store, encrypt, organize, and analyze them with AI.'}
-            </p>
-            {mode === 'all' && !search && (
+      {/* Files Content */}
+      {pageItems.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/50 dark:bg-[#0B122E]/60 py-16 px-6 text-center space-y-3">
+          <UploadCloud className="w-9 h-9 mx-auto text-slate-400" />
+          <p className="font-display font-semibold text-base text-slate-800 dark:text-slate-100">
+            {mode === 'trash'
+              ? 'Trash is empty'
+              : mode === 'starred'
+                ? 'No starred files yet'
+                : 'No files found here'}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+            {mode === 'trash'
+              ? 'Deleted files stay here until you restore or permanently remove them.'
+              : 'Upload a document, image, spreadsheet, or source file to populate this folder.'}
+          </p>
+          {mode !== 'trash' && (
+            <button
+              type="button"
+              onClick={onOpenUpload}
+              className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+            >
+              Upload First File
+            </button>
+          )}
+        </div>
+      ) : viewLayout === 'grid' ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {pageItems.map((file) => (
+            <div
+              key={file.id}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-4 flex flex-col justify-between gap-4 hover:border-blue-400 dark:hover:border-sky-500/60 transition-colors"
+            >
               <button
                 type="button"
-                onClick={onOpenUpload}
-                className="px-4 py-2 rounded-lg bg-[#2B50EC] hover:bg-[#2342C7] text-white text-xs font-medium"
+                onClick={() => onSelectFile(file)}
+                className="text-left space-y-3 cursor-pointer"
               >
-                Upload files
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-[#E5E8EE] dark:border-[#1F2937] text-left text-xs text-[#64748B] dark:text-[#94A3B8]">
-                    <th className="py-3 px-5 font-medium">Name</th>
-                    <th className="py-3 px-4 font-medium">Type & Protection</th>
-                    <th className="py-3 px-4 font-medium text-right">Size</th>
-                    <th className="py-3 px-4 font-medium text-right">Modified</th>
-                    <th className="py-3 px-5 font-medium text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E8EE] dark:divide-[#1F2937]">
-                  {files.map((file) => (
-                    <tr
-                      key={file.id}
-                      className="hover:bg-[#F8FAFC] dark:hover:bg-[#161F30] transition-colors"
-                    >
-                      <td className="py-3 px-5">
-                        <button
-                          type="button"
-                          onClick={() => onSelectFile(file.id)}
-                          className="flex items-center gap-2.5 text-left min-w-0 max-w-md group"
-                        >
-                          <FileText className="w-4 h-4 text-[#64748B] shrink-0" aria-hidden="true" />
-                          <div className="min-w-0">
-                            <p className="font-medium truncate text-[#0F172A] dark:text-[#F1F5F9] group-hover:text-[#2B50EC] dark:group-hover:text-[#5B7CFA]">
-                              {file.originalName}
-                            </p>
-                            <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] truncate">
-                              {file.folderName || 'Root'}
-                              {file.aiProcessedAt ? ' · AI indexed' : ''}
-                              {` · v${file.currentVersion}`}
-                            </p>
-                          </div>
-                        </button>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-[#475569] dark:text-[#CBD5E1] whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          {file.encryptionMode === 'client-aes-256-gcm' && (
-                            <Lock className="w-3.5 h-3.5 text-[#2B50EC] dark:text-[#5B7CFA]" aria-hidden="true" />
-                          )}
-                          {file.aiProcessedAt && (
-                            <Sparkles className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
-                          )}
-                          <span>{file.aiCategory || file.category}</span>
-                          <span className="text-[#94A3B8]">·</span>
-                          <span className="text-[#64748B] dark:text-[#94A3B8]">{encryptionLabel(file.encryptionMode)}</span>
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-xs font-mono tabular-nums text-right text-[#475569] dark:text-[#CBD5E1] whitespace-nowrap">
-                        {formatBytes(file.sizeBytes)}
-                      </td>
-                      <td className="py-3 px-4 text-xs font-mono tabular-nums text-right text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
-                        {formatShortDate(file.updatedAt)}
-                      </td>
-                      <td className="py-3 px-5">
-                        <div className="flex items-center justify-end gap-1">
-                          {mode === 'trash' ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => void handleTrashToggle(file, false)}
-                                title="Restore file"
-                                aria-label={`Restore ${file.originalName}`}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#D8DDE6] dark:border-[#2A3444] text-xs font-medium hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Restore</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeleteTarget(file)}
-                                title="Delete permanently"
-                                aria-label={`Permanently delete ${file.originalName}`}
-                                className="p-1.5 rounded-md text-[#DC2626] hover:bg-[#FEE2E2] dark:hover:bg-[#451A1A]"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => void handleToggleStar(file)}
-                                title={file.isStarred ? 'Unstar' : 'Star'}
-                                aria-label={file.isStarred ? `Unstar ${file.originalName}` : `Star ${file.originalName}`}
-                                className={`p-1.5 rounded-md hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] ${
-                                  file.isStarred ? 'text-[#D97706]' : 'text-[#64748B]'
-                                }`}
-                              >
-                                <Star className={`w-3.5 h-3.5 ${file.isStarred ? 'fill-[#D97706]' : ''}`} aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleQuickDownload(file)}
-                                title="Download"
-                                aria-label={`Download ${file.originalName}`}
-                                className="p-1.5 rounded-md text-[#64748B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]"
-                              >
-                                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRenameTarget(file);
-                                  setRenameValue(file.originalName);
-                                }}
-                                title="Rename"
-                                aria-label={`Rename ${file.originalName}`}
-                                className="p-1.5 rounded-md text-[#64748B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]"
-                              >
-                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMoveTarget(file);
-                                  setMoveFolderId(file.folderId ? String(file.folderId) : '');
-                                }}
-                                title="Move to folder"
-                                aria-label={`Move ${file.originalName}`}
-                                className="p-1.5 rounded-md text-[#64748B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]"
-                              >
-                                <FolderInput className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleCopy(file)}
-                                title="Duplicate"
-                                aria-label={`Copy ${file.originalName}`}
-                                className="p-1.5 rounded-md text-[#64748B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]"
-                              >
-                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleTrashToggle(file, true)}
-                                title="Move to Trash"
-                                aria-label={`Move ${file.originalName} to trash`}
-                                className="p-1.5 rounded-md text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEE2E2]/60 dark:hover:bg-[#451A1A]"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {totalPages > 1 && (
-              <div className="px-5 py-3 border-t border-[#E5E8EE] dark:border-[#1F2937] flex items-center justify-between text-xs text-[#64748B] dark:text-[#94A3B8]">
-                <span className="font-mono tabular-nums">
-                  Page {page} of {totalPages} · {total} files
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={page <= 1}
-                    onClick={() => setPage((p) => p - 1)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#D8DDE6] dark:border-[#2A3444] disabled:opacity-40"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                    <span>Prev</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={page >= totalPages}
-                    onClick={() => setPage((p) => p + 1)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#D8DDE6] dark:border-[#2A3444] disabled:opacity-40"
-                  >
-                    <span>Next</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+                    <FileTypeIcon category={file.category} className="w-5 h-5" />
+                  </div>
+                  {file.isEncrypted && <Lock className="w-4 h-4 text-sky-500 shrink-0" />}
                 </div>
-              </div>
-            )}
-          </>
-        )}
-      </section>
+                <div>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                    {file.name}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    {formatBytes(file.sizeBytes)} · v{file.versionNumber} · {formatRelativeDate(file.updatedAt || file.createdAt)}
+                  </p>
+                </div>
+              </button>
 
-      {/* Rename Modal */}
-      {renameTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0F17]/50" role="dialog" aria-modal="true">
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1">
+                {mode === 'trash' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyId === file.id}
+                      onClick={() => void handleTrashToggle(file, false)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> Restore
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === file.id}
+                      onClick={() => void handlePermanentDelete(file)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 dark:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleStar(file)}
+                      aria-label={file.isStarred ? 'Unstar file' : 'Star file'}
+                      className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Star className={`w-3.5 h-3.5 ${file.isStarred ? 'fill-amber-400 text-amber-400' : 'text-slate-400'}`} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenShare(file)}
+                      aria-label="Share file"
+                      className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingFile(file);
+                        setRenameValue(file.name);
+                      }}
+                      aria-label="Rename file"
+                      className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleTrashToggle(file, true)}
+                      aria-label="Move to Trash"
+                      className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-rose-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] overflow-x-auto">
+          <table className="w-full text-left text-sm min-w-[640px]">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                <th className="py-3 pl-5 pr-3">Name</th>
+                <th className="py-3 px-3">Category</th>
+                <th className="py-3 px-3 text-right">Size</th>
+                <th className="py-3 px-3">Updated</th>
+                <th className="py-3 pl-3 pr-5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {pageItems.map((file) => (
+                <tr key={file.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/35 transition-colors">
+                  <td className="py-3 pl-5 pr-3 max-w-[300px]">
+                    <button
+                      type="button"
+                      onClick={() => onSelectFile(file)}
+                      className="flex items-center gap-3 w-full text-left cursor-pointer"
+                    >
+                      <FileTypeIcon category={file.category} className="w-4 h-4 shrink-0" />
+                      <span className="font-medium text-slate-900 dark:text-white truncate">
+                        {file.name}
+                      </span>
+                      {file.isEncrypted && <Lock className="w-3 h-3 text-sky-500 shrink-0" />}
+                    </button>
+                  </td>
+                  <td className="py-3 px-3 text-xs text-slate-500 dark:text-slate-400 capitalize">
+                    {file.aiCategory || file.category}
+                  </td>
+                  <td className="py-3 px-3 text-xs font-mono text-slate-600 dark:text-slate-300 text-right tabular-nums">
+                    {formatBytes(file.sizeBytes)}
+                  </td>
+                  <td className="py-3 px-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                    {formatRelativeDate(file.updatedAt || file.createdAt)} · v{file.versionNumber}
+                  </td>
+                  <td className="py-3 pl-3 pr-5">
+                    <div className="flex items-center justify-end gap-1">
+                      {mode === 'trash' ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyId === file.id}
+                            onClick={() => void handleTrashToggle(file, false)}
+                            title="Restore file"
+                            className="p-1.5 rounded-md text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === file.id}
+                            onClick={() => void handlePermanentDelete(file)}
+                            title="Delete permanently"
+                            className="p-1.5 rounded-md text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleStar(file)}
+                            title={file.isStarred ? 'Unstar' : 'Star'}
+                            className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Star className={`w-4 h-4 ${file.isStarred ? 'fill-amber-400 text-amber-400' : 'text-slate-400'}`} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenShare(file)}
+                            title="Share"
+                            className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Share2 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(file)}
+                            title="Duplicate"
+                            className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Copy className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMovingFile(file);
+                              setMoveTarget(file.folderId);
+                            }}
+                            title="Move"
+                            className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <FolderInput className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingFile(file);
+                              setRenameValue(file.name);
+                            }}
+                            title="Rename"
+                            className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleTrashToggle(file, true)}
+                            title="Move to Trash"
+                            className="p-1.5 rounded-md text-slate-500 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Pagination */}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <span className="tabular-nums">
+            Page {safePage} of {totalPages}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" /> Prev
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              Next <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* New Folder Dialog */}
+      {newFolderOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setNewFolderOpen(false)}>
           <form
-            onSubmit={handleRenameSubmit}
-            className="w-full max-w-md p-6 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-4 shadow-xl"
+            onSubmit={handleCreateFolder}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-6 space-y-4 shadow-xl"
           >
-            <h3 className="font-display text-base font-semibold">Rename file</h3>
+            <h2 className="font-display font-bold text-base">Create New Folder</h2>
             <input
               type="text"
               autoFocus
-              required
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-[#F8FAFC] dark:bg-[#0D131F] text-sm"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="e.g., Certificates, Projects..."
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D24] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setRenameTarget(null)} className="px-3.5 py-2 text-xs text-[#64748B]">
+              <button type="button" onClick={() => setNewFolderOpen(false)} className="px-4 py-2 text-xs font-medium text-slate-500 cursor-pointer">
                 Cancel
               </button>
-              <button type="submit" className="px-4 py-2 rounded-lg bg-[#2B50EC] text-white text-xs font-medium">
-                Save name
+              <button type="submit" className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold cursor-pointer">
+                Create Folder
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Move Modal */}
-      {moveTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0F17]/50" role="dialog" aria-modal="true">
+      {/* Rename Dialog */}
+      {(renamingFile || renamingFolder) && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={() => {
+            setRenamingFile(null);
+            setRenamingFolder(null);
+          }}
+        >
+          <form
+            onSubmit={handleRenameSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-6 space-y-4 shadow-xl"
+          >
+            <h2 className="font-display font-bold text-base">
+              Rename {renamingFile ? 'File' : 'Folder'}
+            </h2>
+            <input
+              type="text"
+              autoFocus
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D24] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRenamingFile(null);
+                  setRenamingFolder(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-slate-500 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold cursor-pointer">
+                Save Name
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Move File Dialog */}
+      {movingFile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setMovingFile(null)}>
           <form
             onSubmit={handleMoveSubmit}
-            className="w-full max-w-md p-6 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-6 space-y-4 shadow-xl"
           >
-            <h3 className="font-display text-base font-semibold">Move &ldquo;{moveTarget.originalName}&rdquo;</h3>
+            <h2 className="font-display font-bold text-base">Move File</h2>
+            <p className="text-xs text-slate-500 truncate">{movingFile.name}</p>
             <select
-              value={moveFolderId}
-              onChange={(e) => setMoveFolderId(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-[#F8FAFC] dark:bg-[#0D131F] text-sm"
+              value={moveTarget}
+              onChange={(e) => setMoveTarget(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D24] px-3 py-2 text-sm"
             >
-              <option value="">My Files (Root)</option>
-              {folders.map((f) => (
-                <option key={f.id} value={String(f.id)}>
-                  {f.name}
-                </option>
-              ))}
+              <option value="root">My Files (Root)</option>
+              {folders
+                .filter((f) => !f.isTrashed)
+                .map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
             </select>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setMoveTarget(null)} className="px-3.5 py-2 text-xs text-[#64748B]">
+              <button type="button" onClick={() => setMovingFile(null)} className="px-4 py-2 text-xs font-medium text-slate-500 cursor-pointer">
                 Cancel
               </button>
-              <button type="submit" className="px-4 py-2 rounded-lg bg-[#2B50EC] text-white text-xs font-medium">
-                Move file
+              <button type="submit" className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold cursor-pointer">
+                Move
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* Permanent Delete File Confirm */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0F17]/50" role="dialog" aria-modal="true">
-          <div className="w-full max-w-md p-6 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-4 shadow-xl">
-            <h3 className="font-display text-base font-semibold">Permanently delete file?</h3>
-            <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-              This will remove <strong>{deleteTarget.originalName}</strong> and all of its stored versions. This action cannot be undone.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setDeleteTarget(null)} className="px-3.5 py-2 text-xs text-[#64748B]">
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void handlePermanentDelete()}
-                className="px-4 py-2 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-medium"
-              >
-                Delete permanently
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Folder Confirm */}
-      {folderDeleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0F17]/50" role="dialog" aria-modal="true">
-          <div className="w-full max-w-md p-6 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-4 shadow-xl">
-            <h3 className="font-display text-base font-semibold">Delete folder &ldquo;{folderDeleteTarget.name}&rdquo;?</h3>
-            <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-              Files inside this folder will be kept safely and moved to My Files (Root).
-            </p>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setFolderDeleteTarget(null)} className="px-3.5 py-2 text-xs text-[#64748B]">
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleDeleteFolder()}
-                className="px-4 py-2 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-medium"
-              >
-                Delete folder
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>

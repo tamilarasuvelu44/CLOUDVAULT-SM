@@ -1,11 +1,12 @@
 {
-  "projectId": "lucky-conquest-wv0ns",
-  "appId": "1:945068606412:web:ee8e81902fbde3a9d95369",
-  "apiKey": "AIzaSyCaDlVsZc9PM8QZixE6xAbQKAXYy0PbGLM",
-  "authDomain": "lucky-conquest-wv0ns.firebaseapp.com",
-  "storageBucket": "lucky-conquest-wv0ns.firebasestorage.app",
-  "messagingSenderId": "945068606412",
+  "projectId": "responsive-badge-73x0l",
+  "appId": "1:525735386189:web:315a7b8bcb851346d65004",
+  "apiKey": "AIzaSyBNnjpmc8zK1EbiwVZjEmPmov7LttMNtU0",
+  "authDomain": "responsive-badge-73x0l.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-3bb7044b-dcf1-4d7c-a135-adb1d401728d",
+  "storageBucket": "responsive-badge-73x0l.firebasestorage.app",
+  "messagingSenderId": "525735386189",
   "measurementId": "",
-  "oAuthClientId": "945068606412-3it754mg2tff203j0dt40j7vk0abeat9.apps.googleusercontent.com",
+  "oAuthClientId": "525735386189-1gs14l4k48hju7i7j6a9var5f88s9gph.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

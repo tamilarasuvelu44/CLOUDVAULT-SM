@@ -1,0 +1,421 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile, storage quota, and workspace preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 2048 },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "storageQuotaBytes": { "type": "number", "minimum": 1048576, "maximum": 5368709120 },
+        "usedStorageBytes": { "type": "number", "minimum": 0, "maximum": 5368709120 },
+        "aiConsent": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "shareAlertsEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "theme", "storageQuotaBytes", "usedStorageBytes", "aiConsent", "notificationsEnabled", "shareAlertsEnabled", "createdAt", "updatedAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Hierarchical folder inside a user's private vault.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "parentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "color": { "type": "string", "maxLength": 20 },
+        "isTrashed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "parentId", "color", "isTrashed", "createdAt", "updatedAt"]
+    },
+    "VaultFile": {
+      "title": "VaultFile",
+      "description": "Metadata, integrity checksum, optional encryption parameters, and AI index for a stored file.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "originalName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "folderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["document", "image", "spreadsheet", "presentation", "audio", "video", "archive", "code", "other"] },
+        "sizeBytes": { "type": "number", "minimum": 0, "maximum": 8388608 },
+        "chunkCount": { "type": "number", "minimum": 0, "maximum": 32 },
+        "checksumSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "isEncrypted": { "type": "boolean" },
+        "isStarred": { "type": "boolean" },
+        "isTrashed": { "type": "boolean" },
+        "versionNumber": { "type": "number", "minimum": 1, "maximum": 1000 },
+        "aiSummary": { "type": "string", "maxLength": 4000 },
+        "aiKeywords": { "type": "array", "maxItems": 15 },
+        "aiCategory": { "type": "string", "maxLength": 60 },
+        "extractedTextPreview": { "type": "string", "maxLength": 25000 }
+      },
+      "required": ["id", "ownerId", "name", "originalName", "folderId", "mimeType", "category", "sizeBytes", "chunkCount", "checksumSha256", "isEncrypted", "isStarred", "isTrashed", "versionNumber", "aiSummary", "aiKeywords", "aiCategory", "extractedTextPreview"]
+    },
+    "FileShare": {
+      "title": "FileShare",
+      "description": "Expiring, optionally password-protected and one-time share keyed by SHA-256 token hash.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "fileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "filename": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "allowDownload": { "type": "boolean" },
+        "isPasswordProtected": { "type": "boolean" },
+        "sharedWithEmail": { "type": "string", "maxLength": 254 },
+        "revoked": { "type": "boolean" },
+        "isOneTime": { "type": "boolean" },
+        "maxViews": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "viewCount": { "type": "number", "minimum": 0, "maximum": 10000 }
+      },
+      "required": ["id", "ownerId", "ownerEmail", "fileId", "filename", "allowDownload", "isPasswordProtected", "sharedWithEmail", "revoked"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app user alert for uploads, shares, deletions, storage limits, security, backups, automations, and AI tasks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["upload", "share", "access", "delete", "storage", "security", "ai"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "isRead": { "type": "boolean" },
+        "fileId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "ownerId", "type", "title", "message", "isRead", "fileId"]
+    },
+    "FileIntelligence": {
+      "title": "FileIntelligence",
+      "description": "Rich AI document intelligence report including classification, summary, key points, topics, entities, and tags.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "filename": { "type": "string", "maxLength": 240 },
+        "documentType": { "type": "string", "maxLength": 80 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "keyPoints": { "type": "array", "maxItems": 20 },
+        "topics": { "type": "array", "maxItems": 15 },
+        "tags": { "type": "array", "maxItems": 20 },
+        "people": { "type": "array", "maxItems": 25 },
+        "organizations": { "type": "array", "maxItems": 25 },
+        "dates": { "type": "array", "maxItems": 25 },
+        "amounts": { "type": "array", "maxItems": 25 },
+        "locations": { "type": "array", "maxItems": 25 },
+        "language": { "type": "string", "maxLength": 60 },
+        "readingTimeMinutes": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "suggestedFolder": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "ownerId", "fileId", "filename", "documentType", "summary", "keyPoints", "topics", "tags", "people", "organizations", "dates", "amounts", "locations", "language", "readingTimeMinutes", "suggestedFolder"]
+    },
+    "SecurityScan": {
+      "title": "SecurityScan",
+      "description": "Security inspection result for an uploaded file with risk status, findings, URLs, PII indicators, and quarantine state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "filename": { "type": "string", "maxLength": 240 },
+        "checksumSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "status": { "type": "string", "enum": ["safe", "suspicious", "high_risk", "scan_failed", "quarantined"] },
+        "riskScore": { "type": "number", "minimum": 0, "maximum": 100 },
+        "engineSummary": { "type": "string", "maxLength": 400 },
+        "externalEngineUsed": { "type": "boolean" },
+        "findings": { "type": "array", "maxItems": 30 },
+        "urlsFound": { "type": "array", "maxItems": 30 },
+        "piiTypes": { "type": "array", "maxItems": 20 },
+        "isQuarantined": { "type": "boolean" },
+        "releaseNote": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["id", "ownerId", "fileId", "filename", "checksumSha256", "status", "riskScore", "engineSummary", "externalEngineUsed", "findings", "urlsFound", "piiTypes", "isQuarantined", "releaseNote"]
+    },
+    "SecurityAlert": {
+      "title": "SecurityAlert",
+      "description": "Actionable security alert created when a file scan flags risk or quarantine.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileId": { "type": "string", "maxLength": 128 },
+        "filename": { "type": "string", "maxLength": 240 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "title": { "type": "string", "maxLength": 140 },
+        "detail": { "type": "string", "maxLength": 600 },
+        "resolved": { "type": "boolean" }
+      },
+      "required": ["id", "ownerId", "fileId", "filename", "severity", "title", "detail", "resolved"]
+    },
+    "DocumentComparison": {
+      "title": "DocumentComparison",
+      "description": "Saved cross-file intelligence analysis, comparison, conflict report, or cited research synthesis.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["qa", "compare", "summary", "conflicts", "shared", "missing", "research"] },
+        "prompt": { "type": "string", "maxLength": 1000 },
+        "fileIds": { "type": "array", "maxItems": 20 },
+        "fileNames": { "type": "array", "maxItems": 20 },
+        "answer": { "type": "string", "maxLength": 12000 },
+        "highlights": { "type": "array", "maxItems": 20 },
+        "citations": { "type": "array", "maxItems": 25 }
+      },
+      "required": ["id", "ownerId", "mode", "prompt", "fileIds", "fileNames", "answer", "highlights", "citations"]
+    },
+    "OcrResult": {
+      "title": "OcrResult",
+      "description": "Extracted OCR text, structured tables, language, confidence notes, and summary from images or PDFs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileId": { "type": "string", "maxLength": 128 },
+        "filename": { "type": "string", "maxLength": 240 },
+        "language": { "type": "string", "maxLength": 60 },
+        "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+        "extractedText": { "type": "string", "maxLength": 25000 },
+        "tablesMarkdown": { "type": "string", "maxLength": 10000 },
+        "summary": { "type": "string", "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["completed", "failed"] },
+        "errorMessage": { "type": "string", "maxLength": 400 }
+      },
+      "required": ["id", "ownerId", "fileId", "filename", "language", "confidence", "extractedText", "tablesMarkdown", "summary", "status", "errorMessage"]
+    },
+    "BackupRecord": {
+      "title": "BackupRecord",
+      "description": "Protected recovery vault snapshot backed by real immutable binary chunks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceFileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "filename": { "type": "string", "maxLength": 240 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "number", "minimum": 0, "maximum": 8388608 },
+        "chunkCount": { "type": "number", "minimum": 0, "maximum": 32 },
+        "checksumSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "isEncrypted": { "type": "boolean" },
+        "retentionDays": { "type": "number", "minimum": 1, "maximum": 3650 },
+        "status": { "type": "string", "enum": ["verified", "pending", "warning", "restored"] },
+        "label": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["id", "ownerId", "sourceFileId", "filename", "mimeType", "sizeBytes", "chunkCount", "checksumSha256", "isEncrypted", "retentionDays", "status", "label"]
+    },
+    "AutomationRule": {
+      "title": "AutomationRule",
+      "description": "User-defined workflow automation rule triggered on upload or manually.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "trigger": { "type": "string", "enum": ["on_upload", "on_pdf_upload", "on_image_upload", "manual"] },
+        "actions": { "type": "array", "maxItems": 10 },
+        "targetFolderId": { "type": "string", "maxLength": 128 },
+        "enabled": { "type": "boolean" },
+        "runCount": { "type": "number", "minimum": 0, "maximum": 100000 }
+      },
+      "required": ["id", "ownerId", "name", "description", "trigger", "actions", "targetFolderId", "enabled", "runCount"]
+    },
+    "AutomationExecution": {
+      "title": "AutomationExecution",
+      "description": "Immutable execution audit log for an automation rule run.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ruleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ruleName": { "type": "string", "maxLength": 120 },
+        "fileId": { "type": "string", "maxLength": 128 },
+        "filename": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
+        "stepsLog": { "type": "array", "maxItems": 20 },
+        "errorMessage": { "type": "string", "maxLength": 400 }
+      },
+      "required": ["id", "ownerId", "ruleId", "ruleName", "fileId", "filename", "status", "stepsLog", "errorMessage"]
+    },
+    "AiMemory": {
+      "title": "AiMemory",
+      "description": "Long-term searchable knowledge fact extracted from user documents with source reference.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fact": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "sourceFileId": { "type": "string", "maxLength": 128 },
+        "sourceFilename": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["active", "outdated"] },
+        "confidence": { "type": "string", "enum": ["high", "medium", "low"] }
+      },
+      "required": ["id", "ownerId", "fact", "topic", "sourceFileId", "sourceFilename", "status", "confidence"]
+    },
+    "AgentTask": {
+      "title": "AgentTask",
+      "description": "Autonomous AI Agent multi-step task plan with human approval gate and execution report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "goal": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "planSummary": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["awaiting_approval", "running", "completed", "cancelled", "failed"] },
+        "steps": { "type": "array", "maxItems": 10 },
+        "resultReport": { "type": "string", "maxLength": 4000 }
+      },
+      "required": ["id", "ownerId", "goal", "planSummary", "status", "steps", "resultReport"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Collaboration workspace organizing member emails and attached vault files.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "memberEmails": { "type": "array", "maxItems": 20 },
+        "fileIds": { "type": "array", "maxItems": 50 },
+        "roleLabel": { "type": "string", "minLength": 1, "maxLength": 40 }
+      },
+      "required": ["id", "ownerId", "name", "description", "memberEmails", "fileIds", "roleLabel"]
+    },
+    "DocComment": {
+      "title": "DocComment",
+      "description": "Immutable collaboration comment or annotation attached to a workspace document.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "fileId": { "type": "string", "maxLength": 128 },
+        "filename": { "type": "string", "maxLength": 240 },
+        "authorEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 }
+      },
+      "required": ["id", "ownerId", "workspaceId", "fileId", "filename", "authorEmail", "content"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile, storage quota, and preferences."
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/Folder" },
+      "description": "Owner-isolated folder hierarchy."
+    },
+    "/users/{userId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/VaultFile" },
+      "description": "Owner-isolated file metadata and AI search index."
+    },
+    "/users/{userId}/files/{fileId}/chunks/{chunkId}": {
+      "schema": { "type": "object" },
+      "description": "Base64 chunks (<= 520 KB raw) for stored files."
+    },
+    "/users/{userId}/files/{fileId}/versions/{versionId}": {
+      "schema": { "type": "object" },
+      "description": "Immutable version history snapshots and metadata."
+    },
+    "/users/{userId}/files/{fileId}/versions/{versionId}/chunks/{chunkId}": {
+      "schema": { "type": "object" },
+      "description": "Immutable binary chunks archived for each file version."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "In-app notifications scoped to the owner."
+    },
+    "/users/{userId}/activity/{activityId}": {
+      "schema": { "type": "object" },
+      "description": "Audit log of vault actions for analytics."
+    },
+    "/users/{userId}/searchHistory/{searchId}": {
+      "schema": { "type": "object" },
+      "description": "Natural language and keyword search history."
+    },
+    "/users/{userId}/chatMessages/{messageId}": {
+      "schema": { "type": "object" },
+      "description": "AI CLOUDVAULT Assistant conversation history."
+    },
+    "/users/{userId}/fileIntelligence/{intelId}": {
+      "schema": { "$ref": "#/entities/FileIntelligence" },
+      "description": "Structured AI intelligence report per file (entities, topics, key points, tags)."
+    },
+    "/users/{userId}/securityScans/{scanId}": {
+      "schema": { "$ref": "#/entities/SecurityScan" },
+      "description": "File security scan reports, URLs, PII indicators, and quarantine state."
+    },
+    "/users/{userId}/securityAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SecurityAlert" },
+      "description": "Security alerts for suspicious or high-risk files."
+    },
+    "/users/{userId}/comparisons/{compId}": {
+      "schema": { "$ref": "#/entities/DocumentComparison" },
+      "description": "Saved cross-file intelligence comparisons and cited research reports."
+    },
+    "/users/{userId}/ocrResults/{ocrId}": {
+      "schema": { "$ref": "#/entities/OcrResult" },
+      "description": "Saved OCR studio extractions, tables, and summaries."
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupRecord" },
+      "description": "Digital Recovery Vault snapshots with verified SHA-256 checksums."
+    },
+    "/users/{userId}/backups/{backupId}/chunks/{chunkId}": {
+      "schema": { "type": "object" },
+      "description": "Real immutable binary backup chunks for recovery points."
+    },
+    "/users/{userId}/automationRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/AutomationRule" },
+      "description": "User-defined AI workflow automation rules."
+    },
+    "/users/{userId}/automationExecutions/{execId}": {
+      "schema": { "$ref": "#/entities/AutomationExecution" },
+      "description": "Immutable automation rule execution history."
+    },
+    "/users/{userId}/aiMemory/{memoryId}": {
+      "schema": { "$ref": "#/entities/AiMemory" },
+      "description": "Searchable AI Memory facts extracted from user documents with source citations."
+    },
+    "/users/{userId}/agentTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AgentTask" },
+      "description": "AI Agent planned multi-step tasks and human-approved execution logs."
+    },
+    "/users/{userId}/workspaces/{wsId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Collaboration workspaces organizing invited members and attached files."
+    },
+    "/users/{userId}/docComments/{commentId}": {
+      "schema": { "$ref": "#/entities/DocComment" },
+      "description": "Immutable document annotations and review comments inside workspaces."
+    },
+    "/shares/{tokenHash}": {
+      "schema": { "$ref": "#/entities/FileShare" },
+      "description": "Controlled file share records keyed by SHA-256 hash of 256-bit secret token."
+    },
+    "/shares/{tokenHash}/chunks/{chunkId}": {
+      "schema": { "type": "object" },
+      "description": "Controlled chunks accessible only when parent share is active."
+    },
+    "/shares/{tokenHash}/accessLogs/{logId}": {
+      "schema": { "type": "object" },
+      "description": "Owner-readable view and download access history for each share."
+    }
+  }
+}

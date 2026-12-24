@@ -6,7 +6,7 @@
 
 This contains everything you need to run your app locally.
 
-View your app : https://cloudvault-sm.ai.studio
+View your app in AI Studio: https://ai.studio/apps/3bb7044b-dcf1-4d7c-a135-adb1d401728d
 
 ## Run Locally
 

@@ -1,59 +1,79 @@
-import { useEffect } from 'react';
-import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Info, XCircle, X } from 'lucide-react';
 
-export interface ToastMessage {
-  id: number;
-  kind: 'success' | 'error' | 'info';
+export type ToastTone = 'success' | 'error' | 'warning' | 'info';
+
+export interface ToastItem {
+  id: string;
+  tone: ToastTone;
   title: string;
+  message?: string;
 }
 
-interface ToastViewportProps {
-  toasts: ToastMessage[];
-  onDismiss: (id: number) => void;
+interface ToastStackProps {
+  items: ToastItem[];
+  onDismiss: (id: string) => void;
 }
 
-export function ToastViewport({ toasts, onDismiss }: ToastViewportProps) {
-  useEffect(() => {
-    if (toasts.length === 0) return;
-    const timers = toasts.map((t) =>
-      window.setTimeout(() => onDismiss(t.id), t.kind === 'error' ? 6000 : 4000),
-    );
-    return () => timers.forEach((id) => window.clearTimeout(id));
-  }, [toasts, onDismiss]);
-
-  if (toasts.length === 0) return null;
+export function ToastStack({ items, onDismiss }: ToastStackProps) {
+  if (items.length === 0) return null;
 
   return (
     <div
-      className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"
+      className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2.5rem)] pointer-events-none"
       role="status"
       aria-live="polite"
     >
-      {toasts.map((t) => (
-        <div
-          key={t.id}
-          className="pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-lg bg-white dark:bg-[#111827] border border-[#E2E6EC] dark:border-[#1F2937] shadow-lg text-sm text-[#0F172A] dark:text-[#F1F5F9]"
-        >
-          {t.kind === 'success' && (
-            <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" aria-hidden="true" />
-          )}
-          {t.kind === 'error' && (
-            <AlertCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" aria-hidden="true" />
-          )}
-          {t.kind === 'info' && (
-            <Info className="w-4 h-4 text-[#2B50EC] dark:text-[#5B7CFA] shrink-0 mt-0.5" aria-hidden="true" />
-          )}
-          <span className="flex-1 leading-snug">{t.title}</span>
-          <button
-            type="button"
-            onClick={() => onDismiss(t.id)}
-            aria-label="Dismiss notification"
-            className="text-[#64748B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] p-0.5"
+      {items.map((item) => {
+        const Icon =
+          item.tone === 'success'
+            ? CheckCircle2
+            : item.tone === 'error'
+              ? XCircle
+              : item.tone === 'warning'
+                ? AlertTriangle
+                : Info;
+        const toneClasses =
+          item.tone === 'success'
+            ? 'border-emerald-500/30 bg-white dark:bg-[#0D1633] text-slate-900 dark:text-slate-100'
+            : item.tone === 'error'
+              ? 'border-rose-500/30 bg-white dark:bg-[#0D1633] text-slate-900 dark:text-slate-100'
+              : item.tone === 'warning'
+                ? 'border-amber-500/30 bg-white dark:bg-[#0D1633] text-slate-900 dark:text-slate-100'
+                : 'border-sky-500/30 bg-white dark:bg-[#0D1633] text-slate-900 dark:text-slate-100';
+        const iconColor =
+          item.tone === 'success'
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : item.tone === 'error'
+              ? 'text-rose-600 dark:text-rose-400'
+              : item.tone === 'warning'
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-sky-600 dark:text-sky-400';
+
+        return (
+          <div
+            key={item.id}
+            className={`pointer-events-auto cv-animate-in flex items-start gap-3 rounded-xl border px-4 py-3 shadow-lg ${toneClasses}`}
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      ))}
+            <Icon className={`w-5 h-5 mt-0.5 shrink-0 ${iconColor}`} />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold leading-snug">{item.title}</p>
+              {item.message && (
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                  {item.message}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onDismiss(item.id)}
+              aria-label="Dismiss notification"
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }

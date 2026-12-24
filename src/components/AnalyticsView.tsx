@@ -1,236 +1,216 @@
-import { useEffect, useState } from 'react';
-import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-} from 'recharts';
-import { FileText, ShieldCheck } from 'lucide-react';
-import type { AnalyticsData } from '../types/vault.ts';
-import { authFetch } from '../lib/firebase.ts';
-import { CATEGORY_COLORS, formatBytes, formatShortDate } from '../lib/format.ts';
+import type {
+  ActivityRecord,
+  FileCategory,
+  UserProfile,
+  VaultFileRecord,
+} from '../lib/types';
+import { formatBytes, formatRelativeDate } from '../lib/validation';
+import { FileTypeIcon } from './FileTypeIcon';
 
 interface AnalyticsViewProps {
-  refreshTick: number;
-  onSelectFile: (fileId: number) => void;
-  onNotify: (kind: 'success' | 'error' | 'info', title: string) => void;
+  profile: UserProfile;
+  files: VaultFileRecord[];
+  activities: ActivityRecord[];
+  onSelectFile: (file: VaultFileRecord) => void;
 }
 
-export function AnalyticsView({ refreshTick, onSelectFile, onNotify }: AnalyticsViewProps) {
-  const [data, setData] = useState<AnalyticsData | null>(null);
-  const [loading, setLoading] = useState(true);
+const CAT_COLORS: Record<FileCategory, string> = {
+  document: '#2563EB',
+  image: '#10B981',
+  spreadsheet: '#14B8A6',
+  presentation: '#F59E0B',
+  audio: '#6366F1',
+  video: '#F43F5E',
+  archive: '#EA580C',
+  code: '#0284C7',
+  other: '#64748B',
+};
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      setLoading(true);
-      try {
-        const res = await authFetch('/api/analytics');
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Failed to load analytics');
-        if (active) setData(json);
-      } catch (err) {
-        onNotify('error', err instanceof Error ? err.message : 'Unable to load analytics.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [refreshTick, onNotify]);
+export function AnalyticsView({
+  profile,
+  files,
+  activities,
+  onSelectFile,
+}: AnalyticsViewProps) {
+  const activeFiles = files.filter((f) => !f.isTrashed);
+  const trashedBytes = files
+    .filter((f) => f.isTrashed)
+    .reduce((sum, f) => sum + (f.sizeBytes || 0), 0);
+  const usedBytes = files.reduce((sum, f) => sum + (f.sizeBytes || 0), 0);
+  const quotaBytes = profile.storageQuotaBytes || 5 * 1024 * 1024 * 1024;
+  const freeBytes = Math.max(0, quotaBytes - usedBytes);
+  const encryptedBytes = activeFiles
+    .filter((f) => f.isEncrypted)
+    .reduce((sum, f) => sum + (f.sizeBytes || 0), 0);
 
-  if (loading && !data) {
-    return (
-      <div className="space-y-6 animate-pulse">
-        <div className="grid sm:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-24 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937]" />
-          ))}
-        </div>
-        <div className="h-72 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937]" />
-      </div>
-    );
-  }
+  const byCategory = activeFiles.reduce<Record<FileCategory, { count: number; bytes: number }>>(
+    (acc, f) => {
+      const c = f.category || 'other';
+      acc[c] = { count: (acc[c]?.count || 0) + 1, bytes: (acc[c]?.bytes || 0) + (f.sizeBytes || 0) };
+      return acc;
+    },
+    {} as Record<FileCategory, { count: number; bytes: number }>,
+  );
 
-  if (!data) return null;
+  const catList = (Object.entries(byCategory) as [FileCategory, { count: number; bytes: number }][]).sort(
+    (a, b) => b[1].bytes - a[1].bytes,
+  );
+
+  const largestFiles = [...activeFiles]
+    .sort((a, b) => b.sizeBytes - a.sizeBytes)
+    .slice(0, 6);
+
+  // Activity by action type
+  const actionCounts = activities.reduce<Record<string, number>>((acc, a) => {
+    acc[a.action] = (acc[a.action] || 0) + 1;
+    return acc;
+  }, {});
+  const maxAction = Math.max(1, ...Object.values(actionCounts));
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-semibold tracking-tight">Storage analytics</h1>
-        <p className="text-sm text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-          Real-time metrics computed directly from your stored files, uploads, and security metadata.
+        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          Storage Analytics
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+          Real-time metrics computed directly from your Firestore vault records.
         </p>
       </div>
 
-      {/* KPI Row */}
-      <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="p-5 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-1">
-          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">Used capacity</p>
-          <p className="font-display text-2xl font-semibold font-mono tabular-nums">
-            {formatBytes(data.storage.usedBytes)}
+      {/* Top Metrics */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-5">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Capacity</p>
+          <p className="mt-1.5 font-display text-2xl font-bold tabular-nums">{formatBytes(quotaBytes)}</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-5">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Used Space</p>
+          <p className="mt-1.5 font-display text-2xl font-bold tabular-nums text-blue-600 dark:text-sky-400">
+            {formatBytes(usedBytes)}
           </p>
-          <p className="text-xs text-[#64748B] font-mono tabular-nums">
-            of {formatBytes(data.storage.quotaBytes)} ({data.storage.percentUsed.toFixed(1)}%)
+          <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+            {formatBytes(trashedBytes)} in Trash
           </p>
         </div>
-        <div className="p-5 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-1">
-          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">Free space</p>
-          <p className="font-display text-2xl font-semibold font-mono tabular-nums">
-            {formatBytes(data.storage.freeBytes)}
-          </p>
-          <p className="text-xs text-[#64748B] font-mono tabular-nums">
-            {data.counts.trashedFiles} files in Trash
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-5">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Free Space</p>
+          <p className="mt-1.5 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+            {formatBytes(freeBytes)}
           </p>
         </div>
-        <div className="p-5 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-1">
-          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">Total downloads</p>
-          <p className="font-display text-2xl font-semibold font-mono tabular-nums">
-            {data.totalDownloads}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-5">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Encrypted Volume</p>
+          <p className="mt-1.5 font-display text-2xl font-bold tabular-nums">
+            {formatBytes(encryptedBytes)}
           </p>
-          <p className="text-xs text-[#64748B] font-mono tabular-nums">
-            {data.counts.totalFiles} active files
-          </p>
-        </div>
-        <div className="p-5 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-1">
-          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">AI indexed</p>
-          <p className="font-display text-2xl font-semibold font-mono tabular-nums">
-            {data.counts.aiIndexedFiles}
-          </p>
-          <p className="text-xs text-[#64748B] font-mono tabular-nums">
-            {data.counts.encryptedFiles} AES-256 encrypted
+          <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+            {activeFiles.filter((f) => f.isEncrypted).length} encrypted files
           </p>
         </div>
       </div>
 
-      {/* Charts */}
-      <div className="grid lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-7 p-6 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-4">
-          <div>
-            <h2 className="font-display text-base font-semibold">Monthly upload activity</h2>
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">File uploads over the last 6 months</p>
-          </div>
-          <div className="h-60 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={data.monthlyActivity}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" vertical={false} />
-                <XAxis dataKey="month" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} width={36} />
-                <Tooltip
-                  formatter={(value: unknown) => [`${value} uploads`, 'Count']}
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    border: 'none',
-                    borderRadius: '8px',
-                    color: '#F1F5F9',
-                    fontSize: '12px',
-                  }}
-                />
-                <Bar dataKey="uploads" fill="#2B50EC" radius={[4, 4, 0, 0]} maxBarSize={44} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="lg:col-span-5 p-6 rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] space-y-5">
-          <div>
-            <h2 className="font-display text-base font-semibold">Protection breakdown</h2>
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">Active files by encryption & integrity mode</p>
-          </div>
-          {data.encryptionBreakdown.length === 0 ? (
-            <p className="text-xs text-[#64748B] py-10 text-center">No files stored yet.</p>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Category Distribution */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-6 space-y-4">
+          <h2 className="font-display font-semibold text-base text-slate-900 dark:text-white">
+            Storage by File Type
+          </h2>
+          {catList.length === 0 ? (
+            <p className="text-xs text-slate-500">Upload files to see live storage distribution.</p>
           ) : (
-            <div className="space-y-3">
-              {data.encryptionBreakdown.map((item) => {
-                const pct =
-                  data.counts.totalFiles > 0 ? (item.count / data.counts.totalFiles) * 100 : 0;
+            <div className="space-y-3.5">
+              {catList.map(([cat, stat]) => {
+                const pct = usedBytes > 0 ? Math.max(3, Math.round((stat.bytes / usedBytes) * 100)) : 0;
                 return (
-                  <div key={item.mode} className="space-y-1.5">
+                  <div key={cat} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="flex items-center gap-1.5 font-medium">
-                        <ShieldCheck className="w-3.5 h-3.5 text-[#2B50EC] dark:text-[#5B7CFA]" aria-hidden="true" />
-                        <span>{item.label}</span>
+                      <span className="capitalize font-medium text-slate-700 dark:text-slate-200">
+                        {cat} ({stat.count})
                       </span>
-                      <span className="font-mono tabular-nums text-[#64748B]">
-                        {item.count} · {formatBytes(item.bytes)}
+                      <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        {formatBytes(stat.bytes)} · {pct}%
                       </span>
                     </div>
-                    <div className="h-1.5 w-full rounded-full bg-[#EEF1F5] dark:bg-[#1F2937] overflow-hidden">
-                      <div className="h-full bg-[#2B50EC]" style={{ width: `${pct}%` }} />
+                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{ width: `${pct}%`, backgroundColor: CAT_COLORS[cat] }}
+                      />
                     </div>
                   </div>
                 );
               })}
             </div>
           )}
+        </div>
 
-          {data.categories.length > 0 && (
-            <div className="pt-4 border-t border-[#E5E8EE] dark:border-[#1F2937] space-y-2">
-              <h3 className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">By category</h3>
-              {data.categories.map((cat) => (
-                <div key={cat.category} className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-2">
-                    <span
-                      className="w-2 h-2 rounded-sm"
-                      style={{ backgroundColor: CATEGORY_COLORS[cat.category] || '#2B50EC' }}
-                      aria-hidden="true"
-                    />
-                    <span>{cat.category}</span>
-                  </span>
-                  <span className="font-mono tabular-nums text-[#64748B]">
-                    {cat.count} files · {formatBytes(cat.bytes)}
-                  </span>
-                </div>
-              ))}
+        {/* Vault Activity Distribution */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] p-6 space-y-4">
+          <h2 className="font-display font-semibold text-base text-slate-900 dark:text-white">
+            Activity Breakdown
+          </h2>
+          {Object.keys(actionCounts).length === 0 ? (
+            <p className="text-xs text-slate-500">No vault activity recorded yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {Object.entries(actionCounts)
+                .sort((a, b) => b[1] - a[1])
+                .map(([action, count]) => (
+                  <div key={action} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="capitalize font-medium text-slate-700 dark:text-slate-200">
+                        {action.replace('_', ' ')}
+                      </span>
+                      <span className="font-mono text-slate-500 tabular-nums">{count}</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-blue-600 dark:bg-sky-400"
+                        style={{ width: `${Math.max(5, Math.round((count / maxAction) * 100))}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
             </div>
           )}
         </div>
       </div>
 
-      {/* Largest Files */}
-      <div className="rounded-xl bg-white dark:bg-[#111827] border border-[#E5E8EE] dark:border-[#1F2937] overflow-hidden">
-        <div className="px-6 py-4 border-b border-[#E5E8EE] dark:border-[#1F2937]">
-          <h2 className="font-display text-base font-semibold">Largest files</h2>
+      {/* Largest Files Table */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B122E] overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+          <h2 className="font-display font-semibold text-base text-slate-900 dark:text-white">
+            Largest Files
+          </h2>
         </div>
-        {data.largestFiles.length === 0 ? (
-          <p className="p-8 text-center text-xs text-[#64748B]">No active files to rank yet.</p>
+        {largestFiles.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">No files stored yet.</div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-[#E5E8EE] dark:border-[#1F2937] text-left text-xs text-[#64748B]">
-                  <th className="py-3 px-6 font-medium">File</th>
-                  <th className="py-3 px-4 font-medium">Category</th>
-                  <th className="py-3 px-4 font-medium text-right">Size</th>
-                  <th className="py-3 px-6 font-medium text-right">Uploaded</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5E8EE] dark:divide-[#1F2937]">
-                {data.largestFiles.map((f) => (
-                  <tr
-                    key={f.id}
-                    onClick={() => onSelectFile(f.id)}
-                    className="hover:bg-[#F8FAFC] dark:hover:bg-[#161F30] cursor-pointer"
-                  >
-                    <td className="py-3 px-6 flex items-center gap-2.5 min-w-0">
-                      <FileText className="w-4 h-4 text-[#64748B] shrink-0" aria-hidden="true" />
-                      <span className="font-medium truncate max-w-md">{f.originalName}</span>
-                    </td>
-                    <td className="py-3 px-4 text-xs text-[#64748B]">{f.category}</td>
-                    <td className="py-3 px-4 text-xs font-mono tabular-nums text-right">
-                      {formatBytes(f.sizeBytes)}
-                    </td>
-                    <td className="py-3 px-6 text-xs font-mono tabular-nums text-right text-[#64748B]">
-                      {formatShortDate(f.createdAt)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {largestFiles.map((file) => (
+              <button
+                key={file.id}
+                type="button"
+                onClick={() => onSelectFile(file)}
+                className="w-full px-6 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/40 text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <FileTypeIcon category={file.category} className="w-4 h-4 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                      {file.name}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {file.aiCategory || file.category} · {formatRelativeDate(file.updatedAt || file.createdAt)}
+                    </p>
+                  </div>
+                </div>
+                <span className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-200 tabular-nums shrink-0">
+                  {formatBytes(file.sizeBytes)}
+                </span>
+              </button>
+            ))}
           </div>
         )}
       </div>

@@ -1,6 +1,6 @@
 {
   "name": "CLOUDVAULT SM",
-  "description": "Store Smarter. Search Faster. Share Securely. An AI-powered intelligent cloud storage platform with encrypted file management, version control, secure sharing, semantic search, and document intelligence.",
+  "description": "Store Smarter. Search Faster. Share Securely. An AI-powered intelligent cloud storage platform with client-side AES-256-GCM encryption, semantic search, document summarization, version control, and secure expiring sharing.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

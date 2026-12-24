@@ -1,0 +1,1072 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Helpers
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHashId(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 254;
+    }
+
+    function isValidOptionalEmail(email) {
+      return email is string && email.size() <= 254;
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['document', 'image', 'spreadsheet', 'presentation', 'audio', 'video', 'archive', 'code', 'other'];
+    }
+
+    function isValidEncryptionMeta(meta) {
+      return meta == null || (
+        meta is map &&
+        meta.keys().hasAll(['algorithm', 'kdf', 'iterations', 'salt', 'iv']) &&
+        meta.keys().hasOnly(['algorithm', 'kdf', 'iterations', 'salt', 'iv']) &&
+        meta.algorithm is string && meta.algorithm.size() <= 32 &&
+        meta.kdf is string && meta.kdf.size() <= 32 &&
+        meta.iterations is number && meta.iterations >= 1000 && meta.iterations <= 1000000 &&
+        meta.salt is string && meta.salt.size() <= 128 &&
+        meta.iv is string && meta.iv.size() <= 128
+      );
+    }
+
+    function isValidKeywordList(listVal) {
+      return listVal is list && listVal.size() <= 15 && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 64));
+    }
+
+    function isValidFileIdList(listVal) {
+      return listVal is list && listVal.size() <= 20 && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 128));
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (called on both create and update)
+    // ---------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.uid == userId &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        isValidEmail(data.email) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2048)) &&
+        data.theme in ['light', 'dark'] &&
+        data.storageQuotaBytes is number && data.storageQuotaBytes >= 1048576 && data.storageQuotaBytes <= 5368709120 &&
+        data.usedStorageBytes is number && data.usedStorageBytes >= 0 && data.usedStorageBytes <= 5368709120 &&
+        data.aiConsent is bool &&
+        data.notificationsEnabled is bool &&
+        data.shareAlertsEnabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFolder(data, userId, folderId) {
+      return data.id == folderId &&
+        data.ownerId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isValidId(data.parentId) &&
+        data.color is string && data.color.size() <= 20 &&
+        data.isTrashed is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVaultFile(data, userId, fileId) {
+      return data.id == fileId &&
+        data.ownerId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 240 &&
+        data.originalName is string && data.originalName.size() >= 1 && data.originalName.size() <= 240 &&
+        isValidId(data.folderId) &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+        isValidCategory(data.category) &&
+        data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 8388608 &&
+        data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 32 &&
+        isValidHashId(data.checksumSha256) &&
+        data.isEncrypted is bool &&
+        (!('encryptionMeta' in data) || isValidEncryptionMeta(data.encryptionMeta)) &&
+        data.isStarred is bool &&
+        data.isTrashed is bool &&
+        data.versionNumber is number && data.versionNumber >= 1 && data.versionNumber <= 1000 &&
+        data.aiSummary is string && data.aiSummary.size() <= 4000 &&
+        isValidKeywordList(data.aiKeywords) &&
+        data.aiCategory is string && data.aiCategory.size() <= 60 &&
+        data.extractedTextPreview is string && data.extractedTextPreview.size() <= 25000 &&
+        data.lastAccessedAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFileChunk(data, ownerId) {
+      return data.ownerId == ownerId &&
+        data.index is number && data.index >= 0 && data.index <= 32 &&
+        data.data is string && data.data.size() <= 760000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFileVersion(data, userId, fileId, versionId) {
+      return data.id == versionId &&
+        data.ownerId == userId &&
+        data.fileId == fileId &&
+        data.versionNumber is number && data.versionNumber >= 1 && data.versionNumber <= 1000 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 240 &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+        data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 8388608 &&
+        data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 32 &&
+        isValidHashId(data.checksumSha256) &&
+        data.isEncrypted is bool &&
+        (!('encryptionMeta' in data) || isValidEncryptionMeta(data.encryptionMeta)) &&
+        isValidOptionalEmail(data.uploadedByEmail) &&
+        data.note is string && data.note.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data, userId, notificationId) {
+      return data.id == notificationId &&
+        data.ownerId == userId &&
+        data.type in ['upload', 'share', 'access', 'delete', 'storage', 'security', 'ai'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        data.isRead is bool &&
+        data.fileId is string && data.fileId.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidActivity(data, userId, activityId) {
+      return data.id == activityId &&
+        data.ownerId == userId &&
+        data.action in ['upload', 'download', 'share', 'revoke', 'delete', 'restore', 'rename', 'move', 'version', 'ai_search', 'ai_summary'] &&
+        data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 240 &&
+        data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 8388608 &&
+        data.category is string && data.category.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSearchHistory(data, userId, searchId) {
+      return data.id == searchId &&
+        data.ownerId == userId &&
+        data.query is string && data.query.size() >= 1 && data.query.size() <= 300 &&
+        data.mode in ['semantic', 'keyword'] &&
+        data.resultCount is number && data.resultCount >= 0 && data.resultCount <= 10000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, messageId) {
+      return data.id == messageId &&
+        data.ownerId == userId &&
+        data.role in ['user', 'assistant'] &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 8000 &&
+        isValidFileIdList(data.matchedFileIds) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFileShare(data, tokenHash) {
+      return data.id == tokenHash &&
+        isValidId(data.ownerId) &&
+        isValidEmail(data.ownerEmail) &&
+        isValidId(data.fileId) &&
+        data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 240 &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+        isValidCategory(data.category) &&
+        data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 8388608 &&
+        data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 32 &&
+        isValidHashId(data.checksumSha256) &&
+        data.isEncrypted is bool &&
+        (!('encryptionMeta' in data) || isValidEncryptionMeta(data.encryptionMeta)) &&
+        data.allowDownload is bool &&
+        data.isPasswordProtected is bool &&
+        data.passwordHash is string && data.passwordHash.size() <= 128 &&
+        data.passwordSalt is string && data.passwordSalt.size() <= 64 &&
+        isValidOptionalEmail(data.sharedWithEmail) &&
+        (!('isOneTime' in data) || data.isOneTime is bool) &&
+        (!('maxViews' in data) || (data.maxViews is number && data.maxViews >= 0 && data.maxViews <= 10000)) &&
+        (!('viewCount' in data) || (data.viewCount is number && data.viewCount >= 0 && data.viewCount <= 10000)) &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+        data.revoked is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBoundedList(listVal, maxLen) {
+      return listVal is list && listVal.size() <= maxLen;
+    }
+
+    function isValidFileIntelligence(data, userId, intelId) {
+      return data.id == intelId &&
+        data.ownerId == userId &&
+        isValidId(data.fileId) &&
+        data.filename is string && data.filename.size() <= 240 &&
+        data.documentType is string && data.documentType.size() <= 80 &&
+        data.summary is string && data.summary.size() <= 4000 &&
+        isValidBoundedList(data.keyPoints, 20) &&
+        isValidBoundedList(data.topics, 15) &&
+        isValidBoundedList(data.tags, 20) &&
+        isValidBoundedList(data.people, 25) &&
+        isValidBoundedList(data.organizations, 25) &&
+        isValidBoundedList(data.dates, 25) &&
+        isValidBoundedList(data.amounts, 25) &&
+        isValidBoundedList(data.locations, 25) &&
+        data.language is string && data.language.size() <= 60 &&
+        data.readingTimeMinutes is number && data.readingTimeMinutes >= 0 && data.readingTimeMinutes <= 1000 &&
+        data.suggestedFolder is string && data.suggestedFolder.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSecurityScan(data, userId, scanId) {
+      return data.id == scanId &&
+        data.ownerId == userId &&
+        isValidId(data.fileId) &&
+        data.filename is string && data.filename.size() <= 240 &&
+        isValidHashId(data.checksumSha256) &&
+        data.status in ['safe', 'suspicious', 'high_risk', 'scan_failed', 'quarantined'] &&
+        data.riskScore is number && data.riskScore >= 0 && data.riskScore <= 100 &&
+        data.engineSummary is string && data.engineSummary.size() <= 400 &&
+        data.externalEngineUsed is bool &&
+        isValidBoundedList(data.findings, 30) &&
+        isValidBoundedList(data.urlsFound, 30) &&
+        isValidBoundedList(data.piiTypes, 20) &&
+        data.isQuarantined is bool &&
+        data.releaseNote is string && data.releaseNote.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSecurityAlert(data, userId, alertId) {
+      return data.id == alertId &&
+        data.ownerId == userId &&
+        data.fileId is string && data.fileId.size() <= 128 &&
+        data.filename is string && data.filename.size() <= 240 &&
+        data.severity in ['low', 'medium', 'high', 'critical'] &&
+        data.title is string && data.title.size() <= 140 &&
+        data.detail is string && data.detail.size() <= 600 &&
+        data.resolved is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidComparison(data, userId, compId) {
+      return data.id == compId &&
+        data.ownerId == userId &&
+        data.mode in ['qa', 'compare', 'summary', 'conflicts', 'shared', 'missing', 'research'] &&
+        data.prompt is string && data.prompt.size() <= 1000 &&
+        isValidBoundedList(data.fileIds, 20) &&
+        isValidBoundedList(data.fileNames, 20) &&
+        data.answer is string && data.answer.size() <= 12000 &&
+        isValidBoundedList(data.highlights, 20) &&
+        isValidBoundedList(data.citations, 25) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOcrResult(data, userId, ocrId) {
+      return data.id == ocrId &&
+        data.ownerId == userId &&
+        data.fileId is string && data.fileId.size() <= 128 &&
+        data.filename is string && data.filename.size() <= 240 &&
+        data.language is string && data.language.size() <= 60 &&
+        data.confidence in ['high', 'medium', 'low'] &&
+        data.extractedText is string && data.extractedText.size() <= 25000 &&
+        data.tablesMarkdown is string && data.tablesMarkdown.size() <= 10000 &&
+        data.summary is string && data.summary.size() <= 3000 &&
+        data.status in ['completed', 'failed'] &&
+        data.errorMessage is string && data.errorMessage.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBackupRecord(data, userId, backupId) {
+      return data.id == backupId &&
+        data.ownerId == userId &&
+        isValidId(data.sourceFileId) &&
+        data.filename is string && data.filename.size() <= 240 &&
+        data.mimeType is string && data.mimeType.size() <= 120 &&
+        data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 8388608 &&
+        data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 32 &&
+        isValidHashId(data.checksumSha256) &&
+        data.isEncrypted is bool &&
+        (!('encryptionMeta' in data) || isValidEncryptionMeta(data.encryptionMeta)) &&
+        data.retentionDays is number && data.retentionDays >= 1 && data.retentionDays <= 3650 &&
+        data.status in ['verified', 'pending', 'warning', 'restored'] &&
+        data.label is string && data.label.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAutomationRule(data, userId, ruleId) {
+      return data.id == ruleId &&
+        data.ownerId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.description is string && data.description.size() <= 300 &&
+        data.trigger in ['on_upload', 'on_pdf_upload', 'on_image_upload', 'manual'] &&
+        isValidBoundedList(data.actions, 10) &&
+        data.targetFolderId is string && data.targetFolderId.size() <= 128 &&
+        data.enabled is bool &&
+        data.runCount is number && data.runCount >= 0 && data.runCount <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAutomationExecution(data, userId, execId) {
+      return data.id == execId &&
+        data.ownerId == userId &&
+        isValidId(data.ruleId) &&
+        data.ruleName is string && data.ruleName.size() <= 120 &&
+        data.fileId is string && data.fileId.size() <= 128 &&
+        data.filename is string && data.filename.size() <= 240 &&
+        data.status in ['completed', 'partial', 'failed'] &&
+        isValidBoundedList(data.stepsLog, 20) &&
+        data.errorMessage is string && data.errorMessage.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAiMemory(data, userId, memoryId) {
+      return data.id == memoryId &&
+        data.ownerId == userId &&
+        data.fact is string && data.fact.size() >= 1 && data.fact.size() <= 1200 &&
+        data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 64 &&
+        data.sourceFileId is string && data.sourceFileId.size() <= 128 &&
+        data.sourceFilename is string && data.sourceFilename.size() <= 240 &&
+        data.status in ['active', 'outdated'] &&
+        data.confidence in ['high', 'medium', 'low'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAgentTask(data, userId, taskId) {
+      return data.id == taskId &&
+        data.ownerId == userId &&
+        data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 800 &&
+        data.planSummary is string && data.planSummary.size() <= 1200 &&
+        data.status in ['awaiting_approval', 'running', 'completed', 'cancelled', 'failed'] &&
+        isValidBoundedList(data.steps, 10) &&
+        data.resultReport is string && data.resultReport.size() <= 4000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data, userId, wsId) {
+      return data.id == wsId &&
+        data.ownerId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.description is string && data.description.size() <= 400 &&
+        isValidBoundedList(data.memberEmails, 20) &&
+        isValidBoundedList(data.fileIds, 50) &&
+        data.roleLabel is string && data.roleLabel.size() >= 1 && data.roleLabel.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDocComment(data, userId, commentId) {
+      return data.id == commentId &&
+        data.ownerId == userId &&
+        data.workspaceId is string && data.workspaceId.size() <= 128 &&
+        data.fileId is string && data.fileId.size() <= 128 &&
+        data.filename is string && data.filename.size() <= 240 &&
+        data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 254 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 2000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidShareAccessLog(data, logId) {
+      return data.id == logId &&
+        data.action in ['view', 'download'] &&
+        data.viewerLabel is string && data.viewerLabel.size() <= 254 &&
+        data.createdAt is timestamp;
+    }
+
+    function isShareActive(shareData) {
+      return shareData.revoked == false && (
+        !('expiresAt' in shareData) ||
+        shareData.expiresAt == null ||
+        shareData.expiresAt > request.time
+      ) && (
+        !('isOneTime' in shareData) ||
+        shareData.isOneTime == false ||
+        !('viewCount' in shareData) ||
+        shareData.viewCount < 1
+      );
+    }
+
+    // ---------------------------------------------------------
+    // /users/{userId} — Private User Profile & Settings
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        incoming().keys().hasAll(['uid', 'email', 'displayName', 'theme', 'storageQuotaBytes', 'usedStorageBytes', 'aiConsent', 'notificationsEnabled', 'shareAlertsEnabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'theme', 'storageQuotaBytes', 'usedStorageBytes', 'aiConsent', 'notificationsEnabled', 'shareAlertsEnabled', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().storageQuotaBytes == 5368709120 &&
+        incoming().usedStorageBytes == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        isOwner(userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().storageQuotaBytes == existing().storageQuotaBytes &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'theme', 'aiConsent', 'notificationsEnabled', 'shareAlertsEnabled', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['usedStorageBytes', 'updatedAt'])
+            )
+          ) ||
+          (
+            existing().storageQuotaBytes != 5368709120 &&
+            incoming().storageQuotaBytes == 5368709120 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['storageQuotaBytes', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+
+      // Folders
+      match /folders/{folderId} {
+        allow get: if isValidId(userId) && isValidId(folderId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(folderId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'name', 'parentId', 'color', 'isTrashed', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'name', 'parentId', 'color', 'isTrashed', 'createdAt', 'updatedAt']) &&
+          isValidFolder(incoming(), userId, folderId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(folderId) &&
+          isValidFolder(incoming(), userId, folderId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentId', 'color', 'isTrashed', 'updatedAt']);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(folderId) && isOwner(userId);
+      }
+
+      // Files Metadata
+      match /files/{fileId} {
+        allow get: if isValidId(userId) && isValidId(fileId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(fileId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'name', 'originalName', 'folderId', 'mimeType', 'category', 'sizeBytes', 'chunkCount', 'checksumSha256', 'isEncrypted', 'isStarred', 'isTrashed', 'versionNumber', 'aiSummary', 'aiKeywords', 'aiCategory', 'extractedTextPreview', 'lastAccessedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'name', 'originalName', 'folderId', 'mimeType', 'category', 'sizeBytes', 'chunkCount', 'checksumSha256', 'isEncrypted', 'encryptionMeta', 'isStarred', 'isTrashed', 'versionNumber', 'aiSummary', 'aiKeywords', 'aiCategory', 'extractedTextPreview', 'lastAccessedAt', 'createdAt', 'updatedAt']) &&
+          isValidVaultFile(incoming(), userId, fileId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(fileId) &&
+          isValidVaultFile(incoming(), userId, fileId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().originalName == existing().originalName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folderId', 'isStarred', 'isTrashed', 'lastAccessedAt', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['aiSummary', 'aiKeywords', 'aiCategory', 'extractedTextPreview', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mimeType', 'category', 'sizeBytes', 'chunkCount', 'checksumSha256', 'isEncrypted', 'encryptionMeta', 'versionNumber', 'aiSummary', 'aiKeywords', 'aiCategory', 'extractedTextPreview', 'lastAccessedAt', 'updatedAt'])
+          );
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(fileId) && isOwner(userId);
+
+        // File Binary Chunks
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(fileId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerified() &&
+            isValidId(userId) &&
+            isValidId(fileId) &&
+            isValidId(chunkId) &&
+            isOwner(userId) &&
+            incoming().keys().hasAll(['index', 'data', 'ownerId', 'createdAt']) &&
+            incoming().keys().hasOnly(['index', 'data', 'ownerId', 'createdAt']) &&
+            isValidFileChunk(incoming(), userId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/users/$(userId)/files/$(fileId));
+
+          allow update: if isVerified() &&
+            isValidId(userId) &&
+            isValidId(fileId) &&
+            isValidId(chunkId) &&
+            isValidFileChunk(incoming(), userId) &&
+            isOwner(userId) &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().index == existing().index &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['data', 'createdAt']) &&
+            incoming().createdAt == request.time;
+
+          allow delete: if isVerified() && isValidId(userId) && isValidId(fileId) && isValidId(chunkId) && isOwner(userId);
+        }
+
+        // File Version History
+        match /versions/{versionId} {
+          allow get: if isValidId(userId) && isValidId(fileId) && isValidId(versionId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+          allow create: if isVerified() &&
+            isValidId(userId) &&
+            isValidId(fileId) &&
+            isValidId(versionId) &&
+            isOwner(userId) &&
+            incoming().keys().hasAll(['id', 'ownerId', 'fileId', 'versionNumber', 'name', 'mimeType', 'sizeBytes', 'chunkCount', 'checksumSha256', 'isEncrypted', 'uploadedByEmail', 'note', 'createdAt']) &&
+            incoming().keys().hasOnly(['id', 'ownerId', 'fileId', 'versionNumber', 'name', 'mimeType', 'sizeBytes', 'chunkCount', 'checksumSha256', 'isEncrypted', 'encryptionMeta', 'uploadedByEmail', 'note', 'createdAt']) &&
+            isValidFileVersion(incoming(), userId, fileId, versionId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/users/$(userId)/files/$(fileId));
+
+          allow update: if false;
+          allow delete: if isVerified() && isValidId(userId) && isValidId(fileId) && isValidId(versionId) && isOwner(userId);
+
+          // Immutable chunks for each historical version
+          match /chunks/{chunkId} {
+            allow get: if isValidId(userId) && isValidId(fileId) && isValidId(versionId) && isValidId(chunkId) && isOwner(userId);
+            allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+            allow create: if isVerified() &&
+              isValidId(userId) &&
+              isValidId(fileId) &&
+              isValidId(versionId) &&
+              isValidId(chunkId) &&
+              isOwner(userId) &&
+              incoming().keys().hasAll(['index', 'data', 'ownerId', 'createdAt']) &&
+              incoming().keys().hasOnly(['index', 'data', 'ownerId', 'createdAt']) &&
+              isValidFileChunk(incoming(), userId) &&
+              incoming().createdAt == request.time &&
+              exists(/databases/$(database)/documents/users/$(userId)/files/$(fileId)/versions/$(versionId));
+
+            allow update: if false;
+            allow delete: if isVerified() && isValidId(userId) && isValidId(fileId) && isValidId(versionId) && isValidId(chunkId) && isOwner(userId);
+          }
+        }
+      }
+
+      // Notifications
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(notificationId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'type', 'title', 'message', 'isRead', 'fileId', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'type', 'title', 'message', 'isRead', 'fileId', 'createdAt']) &&
+          isValidNotification(incoming(), userId, notificationId) &&
+          incoming().createdAt == request.time;
+
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(notificationId) &&
+          isValidNotification(incoming(), userId, notificationId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(notificationId) && isOwner(userId);
+      }
+
+      // Activity Events
+      match /activity/{activityId} {
+        allow get: if isValidId(userId) && isValidId(activityId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(activityId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'action', 'targetName', 'sizeBytes', 'category', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'action', 'targetName', 'sizeBytes', 'category', 'createdAt']) &&
+          isValidActivity(incoming(), userId, activityId) &&
+          incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(activityId) && isOwner(userId);
+      }
+
+      // Search History
+      match /searchHistory/{searchId} {
+        allow get: if isValidId(userId) && isValidId(searchId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(searchId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'query', 'mode', 'resultCount', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'query', 'mode', 'resultCount', 'createdAt']) &&
+          isValidSearchHistory(incoming(), userId, searchId) &&
+          incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(searchId) && isOwner(userId);
+      }
+
+      // AI Assistant Chat History
+      match /chatMessages/{messageId} {
+        allow get: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(messageId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'role', 'content', 'matchedFileIds', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'role', 'content', 'matchedFileIds', 'createdAt']) &&
+          isValidChatMessage(incoming(), userId, messageId) &&
+          incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(messageId) && isOwner(userId);
+      }
+
+      // Module 01: AI File Intelligence
+      match /fileIntelligence/{intelId} {
+        allow get: if isValidId(userId) && isValidId(intelId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(intelId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'fileId', 'filename', 'documentType', 'summary', 'keyPoints', 'topics', 'tags', 'people', 'organizations', 'dates', 'amounts', 'locations', 'language', 'readingTimeMinutes', 'suggestedFolder', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'fileId', 'filename', 'documentType', 'summary', 'keyPoints', 'topics', 'tags', 'people', 'organizations', 'dates', 'amounts', 'locations', 'language', 'readingTimeMinutes', 'suggestedFolder', 'createdAt', 'updatedAt']) &&
+          isValidFileIntelligence(incoming(), userId, intelId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(intelId) &&
+          isValidFileIntelligence(incoming(), userId, intelId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().fileId == existing().fileId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(intelId) && isOwner(userId);
+      }
+
+      // Module 02: AI Security Scanner
+      match /securityScans/{scanId} {
+        allow get: if isValidId(userId) && isValidId(scanId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(scanId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'fileId', 'filename', 'checksumSha256', 'status', 'riskScore', 'engineSummary', 'externalEngineUsed', 'findings', 'urlsFound', 'piiTypes', 'isQuarantined', 'releaseNote', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'fileId', 'filename', 'checksumSha256', 'status', 'riskScore', 'engineSummary', 'externalEngineUsed', 'findings', 'urlsFound', 'piiTypes', 'isQuarantined', 'releaseNote', 'createdAt', 'updatedAt']) &&
+          isValidSecurityScan(incoming(), userId, scanId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(scanId) &&
+          isValidSecurityScan(incoming(), userId, scanId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().fileId == existing().fileId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isQuarantined', 'releaseNote', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(scanId) && isOwner(userId);
+      }
+
+      match /securityAlerts/{alertId} {
+        allow get: if isValidId(userId) && isValidId(alertId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(alertId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'fileId', 'filename', 'severity', 'title', 'detail', 'resolved', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'fileId', 'filename', 'severity', 'title', 'detail', 'resolved', 'createdAt']) &&
+          isValidSecurityAlert(incoming(), userId, alertId) &&
+          incoming().createdAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(alertId) &&
+          isValidSecurityAlert(incoming(), userId, alertId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['resolved']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(alertId) && isOwner(userId);
+      }
+
+      // Module 04: Cross-File Intelligence Comparisons
+      match /comparisons/{compId} {
+        allow get: if isValidId(userId) && isValidId(compId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(compId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'mode', 'prompt', 'fileIds', 'fileNames', 'answer', 'highlights', 'citations', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'mode', 'prompt', 'fileIds', 'fileNames', 'answer', 'highlights', 'citations', 'createdAt']) &&
+          isValidComparison(incoming(), userId, compId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(compId) && isOwner(userId);
+      }
+
+      // Module 07: OCR Studio Results
+      match /ocrResults/{ocrId} {
+        allow get: if isValidId(userId) && isValidId(ocrId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(ocrId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'fileId', 'filename', 'language', 'confidence', 'extractedText', 'tablesMarkdown', 'summary', 'status', 'errorMessage', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'fileId', 'filename', 'language', 'confidence', 'extractedText', 'tablesMarkdown', 'summary', 'status', 'errorMessage', 'createdAt']) &&
+          isValidOcrResult(incoming(), userId, ocrId) &&
+          incoming().createdAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(ocrId) &&
+          isValidOcrResult(incoming(), userId, ocrId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['extractedText', 'tablesMarkdown', 'summary']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(ocrId) && isOwner(userId);
+      }
+
+      // Module 09: Digital Recovery Vault Backups (with real immutable chunks)
+      match /backups/{backupId} {
+        allow get: if isValidId(userId) && isValidId(backupId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(backupId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'sourceFileId', 'filename', 'mimeType', 'sizeBytes', 'chunkCount', 'checksumSha256', 'isEncrypted', 'retentionDays', 'status', 'label', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'sourceFileId', 'filename', 'mimeType', 'sizeBytes', 'chunkCount', 'checksumSha256', 'isEncrypted', 'encryptionMeta', 'retentionDays', 'status', 'label', 'createdAt']) &&
+          isValidBackupRecord(incoming(), userId, backupId) &&
+          incoming().createdAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(backupId) &&
+          isValidBackupRecord(incoming(), userId, backupId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().sourceFileId == existing().sourceFileId &&
+          incoming().checksumSha256 == existing().checksumSha256 &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'retentionDays', 'label']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(backupId) && isOwner(userId);
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(backupId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerified() &&
+            isValidId(userId) &&
+            isValidId(backupId) &&
+            isValidId(chunkId) &&
+            isOwner(userId) &&
+            incoming().keys().hasAll(['index', 'data', 'ownerId', 'createdAt']) &&
+            incoming().keys().hasOnly(['index', 'data', 'ownerId', 'createdAt']) &&
+            isValidFileChunk(incoming(), userId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/users/$(userId)/backups/$(backupId));
+          allow update: if false;
+          allow delete: if isVerified() && isValidId(userId) && isValidId(backupId) && isValidId(chunkId) && isOwner(userId);
+        }
+      }
+
+      // Module 10: AI Workflow Automation Rules & Executions
+      match /automationRules/{ruleId} {
+        allow get: if isValidId(userId) && isValidId(ruleId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(ruleId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'name', 'description', 'trigger', 'actions', 'targetFolderId', 'enabled', 'runCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'name', 'description', 'trigger', 'actions', 'targetFolderId', 'enabled', 'runCount', 'createdAt', 'updatedAt']) &&
+          isValidAutomationRule(incoming(), userId, ruleId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(ruleId) &&
+          isValidAutomationRule(incoming(), userId, ruleId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'trigger', 'actions', 'targetFolderId', 'enabled', 'runCount', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(ruleId) && isOwner(userId);
+      }
+
+      match /automationExecutions/{execId} {
+        allow get: if isValidId(userId) && isValidId(execId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(execId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'ruleId', 'ruleName', 'fileId', 'filename', 'status', 'stepsLog', 'errorMessage', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'ruleId', 'ruleName', 'fileId', 'filename', 'status', 'stepsLog', 'errorMessage', 'createdAt']) &&
+          isValidAutomationExecution(incoming(), userId, execId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(execId) && isOwner(userId);
+      }
+
+      // Page 09: AI Memory
+      match /aiMemory/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'fact', 'topic', 'sourceFileId', 'sourceFilename', 'status', 'confidence', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'fact', 'topic', 'sourceFileId', 'sourceFilename', 'status', 'confidence', 'createdAt', 'updatedAt']) &&
+          isValidAiMemory(incoming(), userId, memoryId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isValidAiMemory(incoming(), userId, memoryId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fact', 'topic', 'status', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+      }
+
+      // Page 10: AI Agent Tasks
+      match /agentTasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(taskId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'goal', 'planSummary', 'status', 'steps', 'resultReport', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'goal', 'planSummary', 'status', 'steps', 'resultReport', 'createdAt', 'updatedAt']) &&
+          isValidAgentTask(incoming(), userId, taskId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(taskId) &&
+          isValidAgentTask(incoming(), userId, taskId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'steps', 'resultReport', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(taskId) && isOwner(userId);
+      }
+
+      // Page 26: Collaboration Workspaces & Document Comments
+      match /workspaces/{wsId} {
+        allow get: if isValidId(userId) && isValidId(wsId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(wsId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'name', 'description', 'memberEmails', 'fileIds', 'roleLabel', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'name', 'description', 'memberEmails', 'fileIds', 'roleLabel', 'createdAt', 'updatedAt']) &&
+          isValidWorkspace(incoming(), userId, wsId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(wsId) &&
+          isValidWorkspace(incoming(), userId, wsId) &&
+          isOwner(userId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'memberEmails', 'fileIds', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(wsId) && isOwner(userId);
+      }
+
+      match /docComments/{commentId} {
+        allow get: if isValidId(userId) && isValidId(commentId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(commentId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['id', 'ownerId', 'workspaceId', 'fileId', 'filename', 'authorEmail', 'content', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'workspaceId', 'fileId', 'filename', 'authorEmail', 'content', 'createdAt']) &&
+          isValidDocComment(incoming(), userId, commentId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(commentId) && isOwner(userId);
+      }
+    }
+
+    // ---------------------------------------------------------
+    // /shares/{tokenHash} — Secure Hashed Share Links
+    // ---------------------------------------------------------
+    match /shares/{tokenHash} {
+      allow get: if isValidHashId(tokenHash) && (
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        (isVerified() && existing().sharedWithEmail == request.auth.token.email && isShareActive(existing())) ||
+        isShareActive(existing())
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        (request.auth.token.email_verified == true && resource.data.sharedWithEmail == request.auth.token.email && resource.data.revoked == false)
+      );
+
+      allow create: if isVerified() &&
+        isValidHashId(tokenHash) &&
+        incoming().keys().hasAll(['id', 'ownerId', 'ownerEmail', 'fileId', 'filename', 'mimeType', 'category', 'sizeBytes', 'chunkCount', 'checksumSha256', 'isEncrypted', 'allowDownload', 'isPasswordProtected', 'passwordHash', 'passwordSalt', 'sharedWithEmail', 'revoked', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'ownerId', 'ownerEmail', 'fileId', 'filename', 'mimeType', 'category', 'sizeBytes', 'chunkCount', 'checksumSha256', 'isEncrypted', 'encryptionMeta', 'allowDownload', 'isPasswordProtected', 'passwordHash', 'passwordSalt', 'sharedWithEmail', 'isOneTime', 'maxViews', 'viewCount', 'expiresAt', 'revoked', 'createdAt', 'updatedAt']) &&
+        isValidFileShare(incoming(), tokenHash) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().ownerEmail == request.auth.token.email &&
+        incoming().revoked == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)/files/$(incoming().fileId));
+
+      allow update: if isValidHashId(tokenHash) &&
+        isValidFileShare(incoming(), tokenHash) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().fileId == existing().fileId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isVerified() &&
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'allowDownload', 'expiresAt', 'updatedAt'])
+          ) ||
+          (
+            isShareActive(existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'revoked', 'updatedAt']) &&
+            incoming().viewCount == existing().viewCount + 1 &&
+            (
+              incoming().revoked == existing().revoked ||
+              (existing().isOneTime == true && incoming().revoked == true)
+            )
+          )
+        );
+
+      allow delete: if isVerified() && isValidHashId(tokenHash) && existing().ownerId == request.auth.uid;
+
+      // Shared file payload chunks — guarded by parent share active check (Master Gate)
+      match /chunks/{chunkId} {
+        allow get: if isValidHashId(tokenHash) && isValidId(chunkId) && (
+          (isSignedIn() && get(/databases/$(database)/documents/shares/$(tokenHash)).data.ownerId == request.auth.uid) ||
+          isShareActive(get(/databases/$(database)/documents/shares/$(tokenHash)).data)
+        );
+        allow list: if isValidHashId(tokenHash) && (
+          (isSignedIn() && get(/databases/$(database)/documents/shares/$(tokenHash)).data.ownerId == request.auth.uid) ||
+          isShareActive(get(/databases/$(database)/documents/shares/$(tokenHash)).data)
+        );
+
+        allow create: if isVerified() &&
+          isValidHashId(tokenHash) &&
+          isValidId(chunkId) &&
+          incoming().keys().hasAll(['index', 'data', 'ownerId', 'createdAt']) &&
+          incoming().keys().hasOnly(['index', 'data', 'ownerId', 'createdAt']) &&
+          isValidFileChunk(incoming(), request.auth.uid) &&
+          incoming().createdAt == request.time &&
+          get(/databases/$(database)/documents/shares/$(tokenHash)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+        allow delete: if isVerified() &&
+          isValidHashId(tokenHash) &&
+          isValidId(chunkId) &&
+          get(/databases/$(database)/documents/shares/$(tokenHash)).data.ownerId == request.auth.uid;
+      }
+
+      // Share Access Logs
+      match /accessLogs/{logId} {
+        allow get: if isValidHashId(tokenHash) && isValidId(logId) && isSignedIn() &&
+          get(/databases/$(database)/documents/shares/$(tokenHash)).data.ownerId == request.auth.uid;
+        allow list: if isValidHashId(tokenHash) && isSignedIn() &&
+          get(/databases/$(database)/documents/shares/$(tokenHash)).data.ownerId == request.auth.uid;
+
+        allow create: if isValidHashId(tokenHash) &&
+          isValidId(logId) &&
+          incoming().keys().hasAll(['id', 'action', 'viewerLabel', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'action', 'viewerLabel', 'createdAt']) &&
+          isValidShareAccessLog(incoming(), logId) &&
+          incoming().createdAt == request.time &&
+          isShareActive(get(/databases/$(database)/documents/shares/$(tokenHash)).data);
+
+        allow update: if false;
+        allow delete: if isVerified() &&
+          isValidHashId(tokenHash) &&
+          isValidId(logId) &&
+          get(/databases/$(database)/documents/shares/$(tokenHash)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}

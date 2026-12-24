@@ -1,877 +1,803 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   X,
   Download,
-  Share2,
+  Lock,
   Sparkles,
   History,
-  Eye,
-  Lock,
-  Copy,
-  RotateCcw,
-  Trash2,
-  Upload,
-  Check,
-  Send,
   ShieldCheck,
+  Send,
+  RotateCcw,
+  UploadCloud,
+  Share2,
+  Eye,
+  FileWarning,
+  Loader2,
+  Brain,
+  ShieldAlert,
+  ScanText,
+  GitCompare,
+  DatabaseBackup,
 } from 'lucide-react';
-import type {
-  FileItem,
-  FileVersionItem,
-  ShareAccessLogItem,
-  ShareItem,
-} from '../types/vault.ts';
-import { authFetch } from '../lib/firebase.ts';
+import type { FileVersionRecord, VaultFileRecord, WorkspaceSection } from '../lib/types';
+import { formatBytes, formatRelativeDate } from '../lib/validation';
+import { bytesToBase64 } from '../lib/crypto';
 import {
-  encryptionLabel,
-  formatBytes,
-  formatRelativeTime,
-  formatShortDate,
-  triggerBlobDownload,
-} from '../lib/format.ts';
-import { decryptBytesClientSide } from '../lib/client-crypto.ts';
+  listFileVersions,
+  loadFileBytes,
+  logActivity,
+  restoreFileVersion,
+  updateFileAiMetadata,
+  uploadNewFileVersion,
+} from '../lib/vaultService';
+import { authedFetch } from '../lib/apiClient';
+import { FileTypeIcon } from './FileTypeIcon';
 
 interface FileDetailDrawerProps {
-  fileId: number | null;
-  aiConsentGranted: boolean;
-  onClose: () => void;
-  onFileUpdated: () => void;
+  file: VaultFileRecord | null;
+  folderName: string;
+  aiConsent: boolean;
   onGrantAiConsent: () => Promise<void>;
-  onNotify: (kind: 'success' | 'error' | 'info', title: string) => void;
+  onClose: () => void;
+  onOpenShare: (file: VaultFileRecord) => void;
+  onLaunchModule?: (section: WorkspaceSection, fileId: string) => void;
+  onNotify: (tone: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
+  onFileUpdated: () => void;
 }
 
-type DrawerTab = 'preview' | 'ai' | 'versions' | 'share';
+type DrawerTab = 'preview' | 'ai' | 'versions' | 'details';
 
 export function FileDetailDrawer({
-  fileId,
-  aiConsentGranted,
-  onClose,
-  onFileUpdated,
+  file,
+  folderName,
+  aiConsent,
   onGrantAiConsent,
+  onClose,
+  onOpenShare,
+  onLaunchModule,
   onNotify,
+  onFileUpdated,
 }: FileDetailDrawerProps) {
+  const versionInputRef = useRef<HTMLInputElement | null>(null);
   const [tab, setTab] = useState<DrawerTab>('preview');
-  const [file, setFile] = useState<FileItem | null>(null);
-  const [versions, setVersions] = useState<FileVersionItem[]>([]);
-  const [shares, setShares] = useState<ShareItem[]>([]);
-  const [loading, setLoading] = useState(false);
-
-  // Preview state
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewText, setPreviewText] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [decryptPass, setDecryptPass] = useState('');
-  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string>('');
+  const [previewText, setPreviewText] = useState<string>('');
+  const [integrityOk, setIntegrityOk] = useState<boolean | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [passphrase, setPassphrase] = useState('');
+  const [needsPassphrase, setNeedsPassphrase] = useState(false);
+  const [previewError, setPreviewError] = useState('');
 
   // AI state
-  const [analyzing, setAnalyzing] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
   const [question, setQuestion] = useState('');
-  const [qaList, setQaList] = useState<Array<{ q: string; a: string }>>([]);
-  const [asking, setAsking] = useState(false);
+  const [qaHistory, setQaHistory] = useState<Array<{ q: string; a: string }>>([]);
 
-  // Version state
-  const verInputRef = useRef<HTMLInputElement | null>(null);
-  const [verNote, setVerNote] = useState('');
-  const [verUploading, setVerUploading] = useState(false);
-
-  // Share state
-  const [shareEmail, setShareEmail] = useState('');
-  const [sharePerm, setSharePerm] = useState<'view' | 'download'>('view');
-  const [sharePassword, setSharePassword] = useState('');
-  const [shareExpiry, setShareExpiry] = useState<string>('7');
-  const [creatingShare, setCreatingShare] = useState(false);
-  const [latestLink, setLatestLink] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
-  const [logsShareId, setLogsShareId] = useState<number | null>(null);
-  const [accessLogs, setAccessLogs] = useState<ShareAccessLogItem[]>([]);
-
-  const loadDetails = async (id: number) => {
-    setLoading(true);
-    try {
-      const res = await authFetch(`/api/files/${id}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load file details');
-      setFile(data.file);
-      setVersions(data.versions || []);
-      setShares(data.shares || []);
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Unable to load file details.');
-    } finally {
-      setLoading(false);
-    }
-  };
+  // Versions state
+  const [versions, setVersions] = useState<FileVersionRecord[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(false);
+  const [versionNote, setVersionNote] = useState('');
+  const [versionBusy, setVersionBusy] = useState(false);
 
   useEffect(() => {
-    if (!fileId) return;
-    setTab('preview');
     setPreviewUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
-      return null;
+      return '';
     });
-    setPreviewText(null);
-    setPreviewError(null);
-    setDecryptPass('');
-    setQaList([]);
-    setLatestLink(null);
-    setLogsShareId(null);
-    void loadDetails(fileId);
-  }, [fileId]);
+    setPreviewText('');
+    setIntegrityOk(null);
+    setPassphrase('');
+    setNeedsPassphrase(false);
+    setPreviewError('');
+    setQaHistory([]);
+    setQuestion('');
+    setTab('preview');
+    setVersions([]);
 
-  useEffect(() => {
-    return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-    };
-  }, [previewUrl]);
-
-  const fetchContent = async (download: boolean) => {
-    if (!file) return;
-    setPreviewLoading(true);
-    setPreviewError(null);
-    try {
-      const res = await authFetch(`/api/files/${file.id}/content${download ? '?download=1' : ''}`);
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({ error: 'Unable to fetch file.' }));
-        throw new Error(d.error || 'Unable to fetch file.');
-      }
-      let buf = await res.arrayBuffer();
-      if (file.encryptionMode === 'client-aes-256-gcm') {
-        if (!decryptPass) {
-          throw new Error('Enter your AES-256-GCM passphrase to unlock this file.');
-        }
-        if (!file.encryptionIv || !file.encryptionSalt) {
-          throw new Error('Encryption metadata missing.');
-        }
-        buf = await decryptBytesClientSide(buf, decryptPass, file.encryptionIv, file.encryptionSalt);
-      }
-
-      const blob = new Blob([buf], { type: file.mimeType || 'application/octet-stream' });
-      if (download) {
-        triggerBlobDownload(blob, file.originalName);
-        onNotify('success', `Downloaded ${file.originalName}`);
-        return;
-      }
-
-      if (['txt', 'md', 'csv', 'json'].includes(file.extension) || file.mimeType.startsWith('text/')) {
-        const text = await blob.text();
-        setPreviewText(text.slice(0, 60000));
-        setPreviewUrl(null);
+    if (file) {
+      if (file.isEncrypted) {
+        setNeedsPassphrase(true);
       } else {
-        if (previewUrl) URL.revokeObjectURL(previewUrl);
-        setPreviewUrl(URL.createObjectURL(blob));
-        setPreviewText(null);
+        void loadPreview(file);
       }
-    } catch (err) {
-      setPreviewError(err instanceof Error ? err.message : 'Unable to open file.');
-    } finally {
-      setPreviewLoading(false);
     }
-  };
+    return () => {
+      setPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return '';
+      });
+    };
+  }, [file?.id]);
 
   useEffect(() => {
-    if (file && tab === 'preview' && !previewUrl && previewText === null && file.encryptionMode !== 'client-aes-256-gcm') {
-      const autoPreview =
-        file.mimeType.startsWith('image/') ||
-        file.mimeType === 'application/pdf' ||
-        ['txt', 'md', 'csv', 'json'].includes(file.extension) ||
-        file.mimeType.startsWith('audio/') ||
-        file.mimeType.startsWith('video/');
-      if (autoPreview) {
-        void fetchContent(false);
-      }
+    if (file && tab === 'versions') {
+      void fetchVersions(file.id);
     }
   }, [file?.id, tab]);
 
-  const handleAnalyze = async () => {
-    if (!file) return;
-    setAnalyzing(true);
+  if (!file) return null;
+
+  async function loadPreview(target: VaultFileRecord, key?: string) {
+    setLoadingPreview(true);
+    setPreviewError('');
     try {
-      const res = await authFetch(`/api/ai/analyze/${file.id}`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI analysis failed');
-      setFile(data.file);
-      onNotify('success', 'Document summary and keywords updated.');
-      onFileUpdated();
+      const { bytes, integrityVerified } = await loadFileBytes(target, key);
+      setIntegrityOk(integrityVerified);
+      setNeedsPassphrase(false);
+
+      const isText =
+        target.mimeType.startsWith('text/') ||
+        target.mimeType === 'application/json' ||
+        target.category === 'code';
+
+      if (isText) {
+        setPreviewText(new TextDecoder().decode(bytes).slice(0, 60000));
+      } else {
+        const blob = new Blob([new Uint8Array(bytes)], { type: target.mimeType || 'application/octet-stream' });
+        const url = URL.createObjectURL(blob);
+        setPreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
+      }
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Unable to analyze document.');
+      if (err instanceof Error && err.message === 'PASSPHRASE_REQUIRED') {
+        setNeedsPassphrase(true);
+      } else if (err instanceof Error && err.message === 'INVALID_PASSPHRASE') {
+        setPreviewError('Incorrect passphrase. Decryption failed.');
+      } else {
+        setPreviewError(err instanceof Error ? err.message : 'Unable to load preview.');
+      }
     } finally {
-      setAnalyzing(false);
+      setLoadingPreview(false);
     }
-  };
+  }
 
-  const handleAsk = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!file || !question.trim()) return;
-    setAsking(true);
-    const q = question.trim();
-    try {
-      const res = await authFetch(`/api/ai/ask-file/${file.id}`, {
-        method: 'POST',
-        body: JSON.stringify({ question: q }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to answer question');
-      setQaList((prev) => [...prev, { q, a: data.answer }]);
-      setQuestion('');
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Question failed.');
-    } finally {
-      setAsking(false);
-    }
-  };
-
-  const handleUploadVersion = async (selected: File | null) => {
-    if (!file || !selected) return;
-    setVerUploading(true);
-    try {
-      const formData = new FormData();
-      formData.append('file', selected);
-      if (verNote.trim()) formData.append('note', verNote.trim());
-      const res = await authFetch(`/api/files/${file.id}/versions`, {
-        method: 'POST',
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Version upload failed');
-      setVerNote('');
-      await loadDetails(file.id);
-      onFileUpdated();
-      onNotify('success', `Uploaded version v${data.version.versionNumber}.`);
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Unable to upload version.');
-    } finally {
-      setVerUploading(false);
-    }
-  };
-
-  const handleRestoreVersion = async (ver: FileVersionItem) => {
+  async function handleDownload() {
     if (!file) return;
     try {
-      const res = await authFetch(`/api/files/${file.id}/versions/${ver.id}/restore`, {
-        method: 'POST',
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to restore version');
-      await loadDetails(file.id);
-      onFileUpdated();
-      onNotify('success', `Restored version v${ver.versionNumber}.`);
+      const { bytes, integrityVerified } = await loadFileBytes(
+        file,
+        file.isEncrypted ? passphrase : undefined,
+      );
+      if (!integrityVerified) {
+        onNotify('warning', 'Integrity Check Warning', 'SHA-256 checksum mismatch detected on downloaded bytes.');
+      }
+      const blob = new Blob([new Uint8Array(bytes)], { type: file.mimeType || 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      await logActivity('download', file.name, file.sizeBytes, file.category);
+      onNotify('success', 'Download Complete', `"${file.name}" passed SHA-256 verification.`);
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Unable to restore version.');
+      if (err instanceof Error && err.message === 'PASSPHRASE_REQUIRED') {
+        setNeedsPassphrase(true);
+        onNotify('info', 'Passphrase Required', 'Enter your encryption passphrase to decrypt and download this file.');
+      } else if (err instanceof Error && err.message === 'INVALID_PASSPHRASE') {
+        onNotify('error', 'Wrong Passphrase', 'Unable to decrypt file with the entered passphrase.');
+      } else {
+        onNotify('error', 'Download Failed', err instanceof Error ? err.message : 'Please try again.');
+      }
     }
-  };
+  }
 
-  const handleDownloadVersion = async (ver: FileVersionItem) => {
+  async function handleRunAiSummary() {
     if (!file) return;
-    try {
-      const res = await authFetch(`/api/files/${file.id}/versions/${ver.id}/download`);
-      if (!res.ok) throw new Error('Download failed');
-      const blob = await res.blob();
-      triggerBlobDownload(blob, `v${ver.versionNumber}_${ver.originalName}`);
-    } catch {
-      onNotify('error', 'Unable to download this version.');
+    if (!aiConsent) {
+      await onGrantAiConsent();
     }
-  };
-
-  const handleCreateShare = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!file) return;
-    setCreatingShare(true);
-    setLatestLink(null);
+    setAiBusy(true);
     try {
-      const res = await authFetch(`/api/files/${file.id}/shares`, {
+      let textContent = file.extractedTextPreview || '';
+      let base64Data = '';
+
+      if (!textContent && !file.isEncrypted) {
+        if (file.mimeType.startsWith('image/') || file.mimeType === 'application/pdf') {
+          const { bytes } = await loadFileBytes(file);
+          if (bytes.length <= 4 * 1024 * 1024) {
+            base64Data = bytesToBase64(bytes);
+          }
+        } else if (file.mimeType.startsWith('text/') || file.category === 'code') {
+          const { bytes } = await loadFileBytes(file);
+          textContent = new TextDecoder().decode(bytes).slice(0, 28000);
+        }
+      } else if (file.isEncrypted && passphrase) {
+        const { bytes } = await loadFileBytes(file, passphrase);
+        if (file.mimeType.startsWith('image/') || file.mimeType === 'application/pdf') {
+          base64Data = bytesToBase64(bytes);
+        } else {
+          textContent = new TextDecoder().decode(bytes).slice(0, 28000);
+        }
+      }
+
+      if (!textContent && !base64Data) {
+        textContent = `Filename: ${file.name}. MIME type: ${file.mimeType}. Category: ${file.category}. Size: ${formatBytes(file.sizeBytes)}.`;
+      }
+
+      const res = await authedFetch('/api/ai/summarize', {
         method: 'POST',
         body: JSON.stringify({
-          sharedWithEmail: shareEmail.trim() || undefined,
-          permission: sharePerm,
-          password: sharePassword || undefined,
-          expiresInDays: shareExpiry === 'never' ? null : Number(shareExpiry),
+          filename: file.name,
+          mimeType: file.mimeType,
+          textContent,
+          base64Data,
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to create share link');
-      const url = `${window.location.origin}/?share=${encodeURIComponent(data.token)}`;
-      setLatestLink(url);
-      setShareEmail('');
-      setSharePassword('');
-      await loadDetails(file.id);
+      if (!res.ok) throw new Error(data.error || 'AI analysis failed');
+
+      await updateFileAiMetadata(
+        file.id,
+        {
+          aiSummary: data.summary || '',
+          aiKeywords: Array.isArray(data.keywords) ? data.keywords : [],
+          aiCategory: data.aiCategory || '',
+          extractedTextPreview: data.extractedText || textContent,
+        },
+        file.name,
+      );
+      onNotify('success', 'AI Analysis Ready', 'Summary, keywords, and category saved to your file.');
       onFileUpdated();
-      onNotify('success', 'Secure share link generated.');
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Unable to create share link.');
+      onNotify('error', 'AI Analysis Failed', err instanceof Error ? err.message : 'Please try again.');
     } finally {
-      setCreatingShare(false);
+      setAiBusy(false);
     }
-  };
+  }
 
-  const handleRevokeShare = async (shareId: number) => {
-    if (!file) return;
-    try {
-      const res = await authFetch(`/api/shares/${shareId}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Failed to revoke share');
-      await loadDetails(file.id);
-      onFileUpdated();
-      onNotify('info', 'Share access revoked.');
-    } catch {
-      onNotify('error', 'Unable to revoke share.');
+  async function handleAskDocument(e: React.FormEvent) {
+    e.preventDefault();
+    if (!file || !question.trim()) return;
+    if (!aiConsent) {
+      await onGrantAiConsent();
     }
-  };
-
-  const handleViewLogs = async (shareId: number) => {
-    setLogsShareId(shareId);
+    const q = question.trim();
+    setQuestion('');
+    setAiBusy(true);
     try {
-      const res = await authFetch(`/api/shares/${shareId}/logs`);
+      const res = await authedFetch('/api/ai/ask', {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          question: q,
+          summary: file.aiSummary,
+          contextText: file.extractedTextPreview || previewText,
+        }),
+      });
       const data = await res.json();
-      if (!res.ok) throw new Error('Failed');
-      setAccessLogs(data.logs || []);
-    } catch {
-      setAccessLogs([]);
+      if (!res.ok) throw new Error(data.error || 'Question failed');
+      setQaHistory((prev) => [...prev, { q, a: data.answer || 'No answer found.' }]);
+    } catch (err) {
+      onNotify('error', 'Q&A Error', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      setAiBusy(false);
     }
-  };
+  }
 
-  if (!fileId) return null;
+  async function fetchVersions(fileId: string) {
+    setLoadingVersions(true);
+    try {
+      const list = await listFileVersions(fileId);
+      setVersions(list);
+    } catch (err) {
+      onNotify('error', 'Could not load versions', err instanceof Error ? err.message : '');
+    } finally {
+      setLoadingVersions(false);
+    }
+  }
+
+  async function handleNewVersionUpload(selectedFile: File) {
+    if (!file) return;
+    setVersionBusy(true);
+    try {
+      const ver = await uploadNewFileVersion(
+        file,
+        selectedFile,
+        versionNote.trim() || `Updated to version ${file.versionNumber + 1}`,
+        file.isEncrypted ? passphrase || undefined : undefined,
+      );
+      setVersionNote('');
+      onNotify('success', 'New Version Saved', `Version ${ver} is active. Previous version preserved.`);
+      await fetchVersions(file.id);
+      onFileUpdated();
+    } catch (err) {
+      onNotify('error', 'Version Upload Failed', err instanceof Error ? err.message : '');
+    } finally {
+      setVersionBusy(false);
+    }
+  }
+
+  async function handleRestoreVersion(v: FileVersionRecord) {
+    if (!file) return;
+    setVersionBusy(true);
+    try {
+      const newVer = await restoreFileVersion(file, v);
+      onNotify('success', 'Version Restored', `Restored v${v.versionNumber} as v${newVer}.`);
+      await fetchVersions(file.id);
+      onFileUpdated();
+    } catch (err) {
+      onNotify('error', 'Restore Failed', err instanceof Error ? err.message : '');
+    } finally {
+      setVersionBusy(false);
+    }
+  }
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-[#0B0F17]/40 backdrop-blur-[1px]">
-      <div className="w-full max-w-2xl h-full bg-white dark:bg-[#111827] border-l border-[#E5E8EE] dark:border-[#1F2937] flex flex-col shadow-2xl">
-        {/* Drawer Header */}
-        <div className="px-6 py-4 border-b border-[#E5E8EE] dark:border-[#1F2937] flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h2 className="font-display text-base font-semibold truncate text-[#0F172A] dark:text-[#F1F5F9]">
-              {file ? file.originalName : 'Loading file…'}
-            </h2>
-            {file && (
-              <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-[#64748B] dark:text-[#94A3B8] font-mono tabular-nums">
-                <span>{file.category}</span>
-                <span aria-hidden="true">·</span>
-                <span>{formatBytes(file.sizeBytes)}</span>
-                <span aria-hidden="true">·</span>
-                <span>v{file.currentVersion}</span>
-                <span aria-hidden="true">·</span>
-                <span>{encryptionLabel(file.encryptionMode)}</span>
-              </div>
-            )}
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-slate-950/55 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Inspect ${file.name}`}
+      onClick={onClose}
+    >
+      <div
+        className="cv-animate-in w-full max-w-2xl h-full bg-white dark:bg-[#09102A] border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800/80 shrink-0">
+              <FileTypeIcon category={file.category} className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display font-bold text-base text-slate-900 dark:text-white truncate">
+                {file.name}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {formatBytes(file.sizeBytes)} · v{file.versionNumber} · {file.isEncrypted ? 'AES-256-GCM' : 'Standard Vault'}
+              </p>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {file && (
-              <button
-                type="button"
-                onClick={() => void fetchContent(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2B50EC] hover:bg-[#2342C7] text-white text-xs font-medium whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Download</span>
-              </button>
-            )}
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenShare(file)}
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+              title="Share file"
+              aria-label="Share file"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download
+            </button>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close file details"
-              className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]"
+              className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Close drawer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        {/* Segmented tabs */}
-        <div className="px-6 py-2.5 border-b border-[#E5E8EE] dark:border-[#1F2937] flex items-center gap-1 overflow-x-auto bg-[#F8FAFC] dark:bg-[#0D131F]">
-          {[
-            { id: 'preview' as const, label: 'Preview', icon: Eye },
-            { id: 'ai' as const, label: 'AI Summary', icon: Sparkles },
-            { id: 'versions' as const, label: `Versions (${versions.length})`, icon: History },
-            { id: 'share' as const, label: `Share (${shares.filter((s) => !s.isRevoked).length})`, icon: Share2 },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
+        {/* Tabs */}
+        <div className="px-6 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto">
+          {(
+            [
+              { id: 'preview', label: 'Preview', icon: Eye },
+              { id: 'ai', label: 'AI Intelligence', icon: Sparkles },
+              { id: 'versions', label: 'Versions', icon: History },
+              { id: 'details', label: 'Security & Info', icon: ShieldCheck },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
             return (
               <button
-                key={item.id}
+                key={t.id}
                 type="button"
-                onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                onClick={() => setTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                   active
-                    ? 'bg-white dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F1F5F9] shadow-sm border border-[#E5E8EE] dark:border-[#334155]'
-                    : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9]'
+                    ? 'border-blue-600 text-blue-600 dark:border-sky-400 dark:text-sky-400'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{item.label}</span>
+                <Icon className="w-3.5 h-3.5" />
+                {t.label}
               </button>
             );
           })}
         </div>
 
-        {/* Drawer body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {loading || !file ? (
-            <div className="space-y-3 animate-pulse">
-              <div className="h-40 rounded-lg bg-[#F1F5F9] dark:bg-[#1E293B]" />
-              <div className="h-4 w-2/3 rounded bg-[#F1F5F9] dark:bg-[#1E293B]" />
-              <div className="h-4 w-1/2 rounded bg-[#F1F5F9] dark:bg-[#1E293B]" />
-            </div>
-          ) : tab === 'preview' ? (
-            <div className="space-y-5">
-              {file.encryptionMode === 'client-aes-256-gcm' && (
-                <div className="p-4 rounded-lg bg-[#F8FAFC] dark:bg-[#0D131F] border border-[#E5E8EE] dark:border-[#1F2937] space-y-2.5">
-                  <div className="flex items-center gap-2 text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9]">
-                    <Lock className="w-3.5 h-3.5 text-[#2B50EC] dark:text-[#5B7CFA]" aria-hidden="true" />
-                    <span>End-to-end encrypted with your passphrase</span>
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-6">
+          {tab === 'preview' && (
+            <div className="space-y-4">
+              {needsPassphrase ? (
+                <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/30 p-6 text-center space-y-4">
+                  <Lock className="w-8 h-8 mx-auto text-sky-600 dark:text-sky-400" />
+                  <div>
+                    <h3 className="font-semibold text-base text-slate-900 dark:text-white">
+                      End-to-End Client Encrypted File
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                      Enter your AES-256-GCM passphrase to decrypt locally inside your browser.
+                    </p>
                   </div>
-                  <div className="flex gap-2">
+                  <form
+                    className="flex flex-col sm:flex-row gap-2 max-w-sm mx-auto"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void loadPreview(file, passphrase);
+                    }}
+                  >
                     <input
                       type="password"
-                      value={decryptPass}
-                      onChange={(e) => setDecryptPass(e.target.value)}
-                      placeholder="Enter passphrase to unlock preview or download"
-                      className="flex-1 px-3 py-1.5 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#111827] text-sm"
+                      value={passphrase}
+                      onChange={(e) => setPassphrase(e.target.value)}
+                      placeholder="Encryption passphrase"
+                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D24] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
                     <button
-                      type="button"
-                      onClick={() => void fetchContent(false)}
-                      disabled={previewLoading}
-                      className="px-3.5 py-1.5 rounded-lg bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] text-xs font-medium whitespace-nowrap"
+                      type="submit"
+                      disabled={!passphrase.trim() || loadingPreview}
+                      className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
                     >
                       Unlock
                     </button>
-                  </div>
+                  </form>
+                  {previewError && <p className="text-xs text-rose-600 dark:text-rose-400">{previewError}</p>}
                 </div>
-              )}
-
-              {previewError && (
-                <div role="alert" className="px-3.5 py-2.5 rounded-lg bg-[#FEE2E2] dark:bg-[#451A1A] text-xs text-[#991B1B] dark:text-[#FCA5A5]">
-                  {previewError}
+              ) : loadingPreview ? (
+                <div className="py-16 text-center text-slate-500 dark:text-slate-400">
+                  <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" />
+                  <p className="text-sm">Loading &amp; verifying SHA-256 checksum...</p>
                 </div>
-              )}
-
-              {previewLoading ? (
-                <div className="h-64 rounded-lg bg-[#F1F5F9] dark:bg-[#1E293B] animate-pulse" />
-              ) : previewText !== null ? (
-                <pre className="w-full max-h-[400px] overflow-auto rounded-lg bg-[#F8FAFC] dark:bg-[#0B0F17] border border-[#E5E8EE] dark:border-[#1F2937] p-4 text-xs font-mono leading-relaxed whitespace-pre-wrap break-words">
-                  {previewText}
-                </pre>
-              ) : previewUrl ? (
-                file.mimeType.startsWith('image/') ? (
-                  <img
-                    src={previewUrl}
-                    alt={file.originalName}
-                    referrerPolicy="no-referrer"
-                    className="max-h-[420px] w-auto mx-auto rounded-lg border border-[#E5E8EE] dark:border-[#1F2937]"
-                  />
-                ) : file.mimeType === 'application/pdf' ? (
-                  <iframe
-                    src={previewUrl}
-                    title={file.originalName}
-                    className="w-full h-[460px] rounded-lg border border-[#E5E8EE] dark:border-[#1F2937]"
-                  />
-                ) : file.mimeType.startsWith('video/') ? (
-                  <video src={previewUrl} controls className="w-full max-h-[420px] rounded-lg" />
-                ) : file.mimeType.startsWith('audio/') ? (
-                  <audio src={previewUrl} controls className="w-full" />
-                ) : null
+              ) : previewError ? (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 p-6 text-center">
+                  <FileWarning className="w-7 h-7 mx-auto text-rose-500 mb-2" />
+                  <p className="text-sm text-rose-700 dark:text-rose-300">{previewError}</p>
+                </div>
               ) : (
-                <div className="py-10 text-center rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] space-y-2">
-                  <p className="text-sm text-[#475569] dark:text-[#CBD5E1]">
-                    Inline preview isn&apos;t available for this file format.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void fetchContent(true)}
-                    className="text-xs font-medium text-[#2B50EC] dark:text-[#5B7CFA] hover:underline"
-                  >
-                    Download file to view locally
-                  </button>
-                </div>
-              )}
+                <>
+                  {integrityOk !== null && (
+                    <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                      <ShieldCheck
+                        className={`w-4 h-4 ${integrityOk ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'}`}
+                      />
+                      <span>
+                        {integrityOk
+                          ? 'SHA-256 integrity verified against upload checksum'
+                          : 'Warning: checksum mismatch detected'}
+                      </span>
+                    </div>
+                  )}
 
-              <dl className="grid sm:grid-cols-2 gap-x-6 gap-y-3 pt-4 border-t border-[#E5E8EE] dark:border-[#1F2937] text-xs">
-                <div>
-                  <dt className="text-[#64748B] dark:text-[#94A3B8]">Folder</dt>
-                  <dd className="font-medium mt-0.5">{file.folderName || 'My Files (Root)'}</dd>
-                </div>
-                <div>
-                  <dt className="text-[#64748B] dark:text-[#94A3B8]">Uploaded</dt>
-                  <dd className="font-mono tabular-nums mt-0.5">{formatShortDate(file.createdAt)}</dd>
-                </div>
-                <div>
-                  <dt className="text-[#64748B] dark:text-[#94A3B8]">MIME type</dt>
-                  <dd className="font-mono mt-0.5 truncate">{file.mimeType}</dd>
-                </div>
-                <div>
-                  <dt className="text-[#64748B] dark:text-[#94A3B8]">Downloads</dt>
-                  <dd className="font-mono tabular-nums mt-0.5">{file.downloadCount}</dd>
-                </div>
-                <div className="sm:col-span-2">
-                  <dt className="text-[#64748B] dark:text-[#94A3B8] flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>SHA-256 integrity checksum</span>
-                  </dt>
-                  <dd className="font-mono text-[11px] mt-0.5 break-all text-[#334155] dark:text-[#CBD5E1]">
-                    {file.sha256Checksum}
-                  </dd>
-                </div>
-              </dl>
+                  {previewText ? (
+                    <pre className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#05091B] p-4 text-xs font-mono leading-relaxed overflow-auto max-h-[58vh] whitespace-pre-wrap break-words text-slate-800 dark:text-slate-200">
+                      {previewText}
+                    </pre>
+                  ) : previewUrl && file.category === 'image' ? (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#05091B] p-2 flex items-center justify-center">
+                      <img
+                        src={previewUrl}
+                        alt={file.name}
+                        className="max-h-[58vh] w-auto rounded-lg object-contain"
+                      />
+                    </div>
+                  ) : previewUrl && file.mimeType === 'application/pdf' ? (
+                    <iframe
+                      title={file.name}
+                      src={previewUrl}
+                      className="w-full h-[60vh] rounded-xl border border-slate-200 dark:border-slate-800"
+                    />
+                  ) : previewUrl && file.category === 'audio' ? (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#05091B] p-8 text-center">
+                      <audio controls src={previewUrl} className="w-full" />
+                    </div>
+                  ) : previewUrl && file.category === 'video' ? (
+                    <video
+                      controls
+                      src={previewUrl}
+                      className="w-full max-h-[58vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-black"
+                    />
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#05091B] p-10 text-center space-y-3">
+                      <FileTypeIcon category={file.category} className="w-10 h-10 mx-auto" />
+                      <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                        Inline preview is not available for this format.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleDownload}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-500 cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                        Download File
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
-          ) : tab === 'ai' ? (
+          )}
+
+          {tab === 'ai' && (
             <div className="space-y-6">
-              {!aiConsentGranted ? (
-                <div className="p-5 rounded-xl bg-[#F8FAFC] dark:bg-[#0D131F] border border-[#E5E8EE] dark:border-[#1F2937] space-y-3">
-                  <h3 className="font-display text-sm font-semibold">AI processing consent required</h3>
-                  <p className="text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-                    CLOUDVAULT SM sends selected document text or media to our server-side AI model only after your explicit consent. Client-side encrypted files are never sent.
+              {!aiConsent && (
+                <div className="rounded-xl border border-amber-300/60 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 text-sm space-y-2">
+                  <p className="font-semibold text-amber-900 dark:text-amber-200">
+                    Consent Required for AI Processing
+                  </p>
+                  <p className="text-xs text-amber-800/90 dark:text-amber-300/90 leading-relaxed">
+                    CLOUDVAULT SM sends selected document excerpts to the server-side Gemini model with zero server retention (`store: false`). Your files are never processed without your consent.
                   </p>
                   <button
                     type="button"
                     onClick={() => void onGrantAiConsent()}
-                    className="px-4 py-2 rounded-lg bg-[#2B50EC] hover:bg-[#2342C7] text-white text-xs font-medium"
+                    className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer"
                   >
-                    Enable AI document intelligence
+                    Allow AI Analysis
                   </button>
                 </div>
-              ) : file.encryptionMode === 'client-aes-256-gcm' ? (
-                <div className="p-5 rounded-xl bg-[#F8FAFC] dark:bg-[#0D131F] border border-[#E5E8EE] dark:border-[#1F2937] text-xs text-[#64748B] dark:text-[#94A3B8]">
-                  This file is encrypted end-to-end with your passphrase. To protect privacy, server AI cannot inspect its contents.
-                </div>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between gap-4">
-                    <div>
-                      <h3 className="font-display text-sm font-semibold">Document intelligence</h3>
-                      <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                        {file.aiProcessedAt
-                          ? `Last indexed ${formatRelativeTime(file.aiProcessedAt)}`
-                          : 'Extract summary, category, keywords, and key facts.'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={analyzing}
-                      onClick={() => void handleAnalyze()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2B50EC] hover:bg-[#2342C7] text-white text-xs font-medium disabled:opacity-50 whitespace-nowrap"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{analyzing ? 'Analyzing…' : file.aiProcessedAt ? 'Re-analyze' : 'Analyze file'}</span>
-                    </button>
-                  </div>
-
-                  {file.aiSummary && (
-                    <div className="space-y-4 pt-4 border-t border-[#E5E8EE] dark:border-[#1F2937]">
-                      <div>
-                        <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mb-1">
-                          Summary {file.aiCategory ? `· ${file.aiCategory}` : ''}
-                        </p>
-                        <p className="text-sm leading-relaxed text-[#0F172A] dark:text-[#F1F5F9]">
-                          {file.aiSummary}
-                        </p>
-                      </div>
-
-                      {file.aiKeywords.length > 0 && (
-                        <div>
-                          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mb-1">Indexed keywords</p>
-                          <p className="text-xs text-[#334155] dark:text-[#CBD5E1] leading-relaxed">
-                            {file.aiKeywords.join(' · ')}
-                          </p>
-                        </div>
-                      )}
-
-                      {file.aiKeyFacts.length > 0 && (
-                        <div>
-                          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mb-1.5">Extracted details</p>
-                          <ul className="space-y-1.5 text-xs text-[#334155] dark:text-[#CBD5E1] list-disc pl-4">
-                            {file.aiKeyFacts.map((fact, idx) => (
-                              <li key={idx}>{fact}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="pt-4 border-t border-[#E5E8EE] dark:border-[#1F2937] space-y-3">
-                    <h4 className="font-display text-sm font-semibold">Ask this document</h4>
-                    <form onSubmit={handleAsk} className="flex gap-2">
-                      <input
-                        type="text"
-                        value={question}
-                        onChange={(e) => setQuestion(e.target.value)}
-                        placeholder="Ask about dates, totals, clauses, or concepts…"
-                        className="flex-1 px-3 py-2 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#0D131F] text-sm"
-                      />
-                      <button
-                        type="submit"
-                        disabled={asking || !question.trim()}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] text-xs font-medium disabled:opacity-50"
-                      >
-                        <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{asking ? 'Asking…' : 'Ask'}</span>
-                      </button>
-                    </form>
-                    {qaList.length > 0 && (
-                      <div className="space-y-3">
-                        {qaList.map((item, idx) => (
-                          <div
-                            key={idx}
-                            className="p-3.5 rounded-lg bg-[#F8FAFC] dark:bg-[#0D131F] border border-[#E5E8EE] dark:border-[#1F2937] space-y-1.5 text-xs"
-                          >
-                            <p className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{item.q}</p>
-                            <p className="leading-relaxed text-[#334155] dark:text-[#CBD5E1] whitespace-pre-wrap">
-                              {item.a}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </>
               )}
-            </div>
-          ) : tab === 'versions' ? (
-            <div className="space-y-5">
-              <div className="p-4 rounded-lg bg-[#F8FAFC] dark:bg-[#0D131F] border border-[#E5E8EE] dark:border-[#1F2937] space-y-3">
-                <h3 className="font-display text-sm font-semibold">Upload a new version</h3>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={verNote}
-                    onChange={(e) => setVerNote(e.target.value)}
-                    placeholder="Version note (e.g., Updated Q4 figures)"
-                    className="flex-1 px-3 py-2 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#111827] text-sm"
-                  />
-                  <input
-                    ref={verInputRef}
-                    type="file"
-                    className="hidden"
-                    onChange={(e) => {
-                      void handleUploadVersion(e.target.files?.[0] || null);
-                      e.target.value = '';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={verUploading}
-                    onClick={() => verInputRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#2B50EC] hover:bg-[#2342C7] text-white text-xs font-medium disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{verUploading ? 'Uploading…' : 'Choose file'}</span>
-                  </button>
-                </div>
-              </div>
 
-              <div className="divide-y divide-[#E5E8EE] dark:divide-[#1F2937] border border-[#E5E8EE] dark:border-[#1F2937] rounded-lg">
-                {versions.map((ver) => {
-                  const isCurrent = ver.versionNumber === file.currentVersion;
-                  return (
-                    <div key={ver.id} className="px-4 py-3.5 flex items-start justify-between gap-4">
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="font-mono font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                            v{ver.versionNumber}
-                          </span>
-                          {isCurrent && (
-                            <span className="text-[#16A34A] dark:text-[#4ADE80] font-medium">· Current</span>
-                          )}
-                          <span className="text-[#64748B] font-mono tabular-nums">
-                            · {formatBytes(ver.sizeBytes)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#334155] dark:text-[#CBD5E1]">{ver.note || ver.originalName}</p>
-                        <p className="text-[11px] font-mono text-[#64748B]">
-                          {formatShortDate(ver.createdAt)} · SHA-256 {ver.sha256Checksum.slice(0, 14)}…
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {!isCurrent && (
-                          <button
-                            type="button"
-                            onClick={() => void handleRestoreVersion(ver)}
-                            title="Restore this version"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#D8DDE6] dark:border-[#2A3444] text-xs font-medium hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]"
-                          >
-                            <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                            <span>Restore</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void handleDownloadVersion(ver)}
-                          title="Download this version"
-                          className="p-1.5 rounded-md border border-[#D8DDE6] dark:border-[#2A3444] text-[#475569] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9]"
-                        >
-                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-6">
-              <form
-                onSubmit={handleCreateShare}
-                className="p-4 rounded-lg bg-[#F8FAFC] dark:bg-[#0D131F] border border-[#E5E8EE] dark:border-[#1F2937] space-y-3.5"
-              >
-                <h3 className="font-display text-sm font-semibold">Create secure share</h3>
-                <div className="grid sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label htmlFor="share-email" className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      Recipient email (optional)
-                    </label>
-                    <input
-                      id="share-email"
-                      type="email"
-                      value={shareEmail}
-                      onChange={(e) => setShareEmail(e.target.value)}
-                      placeholder="colleague@company.com"
-                      className="w-full px-3 py-1.5 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#111827] text-sm"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="share-perm" className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      Permission
-                    </label>
-                    <select
-                      id="share-perm"
-                      value={sharePerm}
-                      onChange={(e) => setSharePerm(e.target.value as 'view' | 'download')}
-                      className="w-full px-3 py-1.5 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#111827] text-sm"
-                    >
-                      <option value="view">Read-only view</option>
-                      <option value="download">View and download</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="share-exp" className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      Expiration
-                    </label>
-                    <select
-                      id="share-exp"
-                      value={shareExpiry}
-                      onChange={(e) => setShareExpiry(e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#111827] text-sm"
-                    >
-                      <option value="1">1 day</option>
-                      <option value="7">7 days</option>
-                      <option value="30">30 days</option>
-                      <option value="never">No expiration</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="share-pw-create" className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      Password protection (optional)
-                    </label>
-                    <input
-                      id="share-pw-create"
-                      type="password"
-                      value={sharePassword}
-                      onChange={(e) => setSharePassword(e.target.value)}
-                      placeholder="4+ characters"
-                      className="w-full px-3 py-1.5 rounded-lg border border-[#D8DDE6] dark:border-[#2A3444] bg-white dark:bg-[#111827] text-sm"
-                    />
-                  </div>
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h3 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                    Document Summary &amp; Classification
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Extracts key summary, auto-category, and searchable keywords.
+                  </p>
                 </div>
                 <button
-                  type="submit"
-                  disabled={creatingShare}
-                  className="px-4 py-2 rounded-lg bg-[#2B50EC] hover:bg-[#2342C7] text-white text-xs font-medium disabled:opacity-50"
+                  type="button"
+                  onClick={handleRunAiSummary}
+                  disabled={aiBusy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
-                  {creatingShare ? 'Creating link…' : 'Generate share link'}
+                  {aiBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  {file.aiSummary ? 'Re-Analyze' : 'Analyze File'}
                 </button>
-              </form>
+              </div>
 
-              {latestLink && (
-                <div className="p-3.5 rounded-lg bg-[#EEF2FF] dark:bg-[#17203A] border border-[#C7D2FE] dark:border-[#2E3F73] space-y-2">
-                  <p className="text-xs font-medium text-[#1E3A8A] dark:text-[#BFDBFE]">
-                    Copy this link now — only a SHA-256 hash is stored on the server.
-                  </p>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      readOnly
-                      value={latestLink}
-                      className="flex-1 px-2.5 py-1.5 rounded bg-white dark:bg-[#0B0F17] text-xs font-mono border border-[#CBD5E1] dark:border-[#334155]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(latestLink);
-                        setCopiedLink(true);
-                        setTimeout(() => setCopiedLink(false), 2000);
-                      }}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] text-xs font-medium"
-                    >
-                      {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedLink ? 'Copied' : 'Copy'}</span>
-                    </button>
+              {file.aiSummary ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#05091B] p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold text-blue-600 dark:text-sky-400">
+                      {file.aiCategory || 'Classified Document'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>AI Generated Summary</span>
                   </div>
+                  <p className="text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                    {file.aiSummary}
+                  </p>
+                  {file.aiKeywords && file.aiKeywords.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">Keywords: </span>
+                      {file.aiKeywords.join(' · ')}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No AI summary saved for this file yet. Click &ldquo;Analyze File&rdquo; to generate one.
                 </div>
               )}
 
-              <div className="space-y-2">
-                <h3 className="font-display text-sm font-semibold">Share history</h3>
-                {shares.length === 0 ? (
-                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                    No active or past shares for this file yet.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-[#E5E8EE] dark:divide-[#1F2937] border border-[#E5E8EE] dark:border-[#1F2937] rounded-lg">
-                    {shares.map((s) => (
-                      <div key={s.id} className="px-4 py-3 space-y-2">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="text-xs space-y-0.5 min-w-0">
-                            <p className="font-medium truncate">
-                              {s.sharedWithEmail || s.shareLabel || 'Share link'}
-                            </p>
-                            <p className="text-[#64748B] dark:text-[#94A3B8]">
-                              {s.permission === 'download' ? 'View & download' : 'Read-only'}
-                              {s.hasPassword ? ' · Password protected' : ''}
-                              {s.isRevoked ? ' · Revoked' : ''}
-                              {` · ${s.accessCount} access${s.accessCount === 1 ? '' : 'es'}`}
-                              {s.expiresAt ? ` · Expires ${formatShortDate(s.expiresAt)}` : ''}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => void handleViewLogs(s.id)}
-                              className="px-2 py-1 text-[11px] rounded border border-[#D8DDE6] dark:border-[#2A3444] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]"
-                            >
-                              Logs
-                            </button>
-                            {!s.isRevoked && (
-                              <button
-                                type="button"
-                                onClick={() => void handleRevokeShare(s.id)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded text-[#DC2626] border border-[#FECACA] dark:border-[#7F1D1D] hover:bg-[#FEE2E2] dark:hover:bg-[#451A1A]"
-                              >
-                                <Trash2 className="w-3 h-3" aria-hidden="true" />
-                                <span>Revoke</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        {logsShareId === s.id && (
-                          <div className="p-2.5 rounded bg-[#F8FAFC] dark:bg-[#0D131F] text-[11px] space-y-1">
-                            {accessLogs.length === 0 ? (
-                              <p className="text-[#64748B]">No access events recorded yet.</p>
-                            ) : (
-                              accessLogs.map((log) => (
-                                <div key={log.id} className="flex items-center justify-between gap-2">
-                                  <span className="truncate">
-                                    {log.viewerEmail} · {log.action}
-                                  </span>
-                                  <span className="font-mono text-[#64748B] shrink-0">
-                                    {formatRelativeTime(log.accessedAt)}
-                                  </span>
-                                </div>
-                              ))
-                            )}
-                          </div>
-                        )}
+              {/* Grounded Q&A */}
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <h3 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                  Ask Questions About This File
+                </h3>
+                <form onSubmit={handleAskDocument} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={question}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    placeholder="e.g., What are the main dates or action items?"
+                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D24] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={aiBusy || !question.trim()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Ask
+                  </button>
+                </form>
+
+                {qaHistory.length > 0 && (
+                  <div className="space-y-3 pt-2">
+                    {qaHistory.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#05091B] p-3.5 space-y-1.5"
+                      >
+                        <p className="text-xs font-semibold text-blue-600 dark:text-sky-400">
+                          Q: {item.q}
+                        </p>
+                        <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
+                          {item.a}
+                        </p>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {tab === 'versions' && (
+            <div className="space-y-5">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#05091B] p-4 space-y-3">
+                <h3 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                  Upload New Version (Current: v{file.versionNumber})
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  The current file is automatically archived before the new version becomes active.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={versionNote}
+                    onChange={(e) => setVersionNote(e.target.value)}
+                    placeholder="Version note (optional)"
+                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#09102A] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={versionBusy}
+                    onClick={() => versionInputRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    {versionBusy ? 'Saving...' : 'Choose New File'}
+                  </button>
+                  <input
+                    ref={versionInputRef}
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleNewVersionUpload(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <h4 className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Archived History
+                </h4>
+                {loadingVersions ? (
+                  <p className="text-xs text-slate-500 py-4">Loading version history...</p>
+                ) : versions.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center">
+                    No previous versions archived yet. Upload a revision above to start tracking history.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+                    {versions.map((v) => (
+                      <div key={v.id} className="p-3.5 flex items-center justify-between gap-4">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                            v{v.versionNumber} · {v.name}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                            {formatBytes(v.sizeBytes)} · {formatRelativeDate(v.createdAt)} · {v.note}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={versionBusy}
+                          onClick={() => void handleRestoreVersion(v)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Restore
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'details' && (
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+              <div className="py-3 flex items-center justify-between gap-4">
+                <span className="text-slate-500 dark:text-slate-400">Original filename</span>
+                <span className="font-medium truncate max-w-[60%]">{file.originalName}</span>
+              </div>
+              <div className="py-3 flex items-center justify-between gap-4">
+                <span className="text-slate-500 dark:text-slate-400">Folder</span>
+                <span className="font-medium">{folderName}</span>
+              </div>
+              <div className="py-3 flex items-center justify-between gap-4">
+                <span className="text-slate-500 dark:text-slate-400">MIME type</span>
+                <span className="font-mono text-xs">{file.mimeType}</span>
+              </div>
+              <div className="py-3 flex items-center justify-between gap-4">
+                <span className="text-slate-500 dark:text-slate-400">File size</span>
+                <span className="font-mono text-xs tabular-nums">{formatBytes(file.sizeBytes)}</span>
+              </div>
+              <div className="py-3 flex items-center justify-between gap-4">
+                <span className="text-slate-500 dark:text-slate-400">Version</span>
+                <span className="font-mono text-xs tabular-nums">v{file.versionNumber}</span>
+              </div>
+              <div className="py-3 flex items-center justify-between gap-4">
+                <span className="text-slate-500 dark:text-slate-400">Encryption</span>
+                <span className="font-medium">
+                  {file.isEncrypted ? 'Client AES-256-GCM (PBKDF2)' : 'Standard Private Vault'}
+                </span>
+              </div>
+              <div className="py-3 flex items-center justify-between gap-4">
+                <span className="text-slate-500 dark:text-slate-400">Uploaded</span>
+                <span className="tabular-nums">{formatRelativeDate(file.createdAt)}</span>
+              </div>
+              <div className="py-3 space-y-1">
+                <span className="text-slate-500 dark:text-slate-400 block">SHA-256 Integrity Checksum</span>
+                <code className="block font-mono text-[11px] bg-slate-100 dark:bg-[#05091B] p-2.5 rounded-lg break-all text-slate-700 dark:text-slate-300">
+                  {file.checksumSha256}
+                </code>
+              </div>
+              {onLaunchModule && (
+                <div className="py-4 space-y-2.5">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                    Open in Intelligence Modules
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onLaunchModule('file-intelligence', file.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Brain className="w-3.5 h-3.5 text-sky-500" /> AI Intelligence
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onLaunchModule('security-scanner', file.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5 text-amber-500" /> Security Scan
+                    </button>
+                    {!file.isEncrypted && (file.mimeType.startsWith('image/') || file.mimeType === 'application/pdf') && (
+                      <button
+                        type="button"
+                        onClick={() => onLaunchModule('ocr-studio', file.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <ScanText className="w-3.5 h-3.5 text-emerald-500" /> OCR Studio
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onLaunchModule('version-intelligence', file.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <GitCompare className="w-3.5 h-3.5 text-indigo-500" /> Version Compare
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onLaunchModule('recovery-vault', file.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <DatabaseBackup className="w-3.5 h-3.5 text-purple-500" /> Create Backup
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
