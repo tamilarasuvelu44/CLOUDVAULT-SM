@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -62,7 +64,7 @@ import {
 } from './lib/firebase';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { reportClientError } from './lib/apiClient';
+import { apiUrl, reportClientError } from './lib/apiClient';
 import {
   ensureUserProfile,
   markAllNotificationsRead,
@@ -446,9 +448,9 @@ function CloudVaultApp() {
       if (wsRes.status === 'fulfilled') setWorkspaces(wsRes.value.docs.map((d) => d.data() as WorkspaceRecord));
       if (cmtRes.status === 'fulfilled') setDocComments(cmtRes.value.docs.map((d) => d.data() as DocCommentRecord));
 
-      fetch('/api/health')
-        .then((r) => r.json())
-        .then((h: { virusTotalConfigured?: boolean }) => setVirusTotalConfigured(Boolean(h?.virusTotalConfigured)))
+      fetch(apiUrl('/api/health'))
+        .then((r) => r.json() as Promise<{ virusTotalConfigured?: boolean }>)
+        .then((h) => setVirusTotalConfigured(Boolean(h?.virusTotalConfigured)))
         .catch(() => {});
 
       if (activeUser.email && activeUser.emailVerified) {
@@ -536,6 +538,26 @@ function CloudVaultApp() {
     return unsubscribe;
   }, [loadWorkspaceData, notify]);
 
+  // When Google popup windows are blocked, signInWithRedirect is used instead.
+  // Resolve its result on return so Firebase errors are shown instead of silently
+  // dropping the user back onto the landing page.
+  useEffect(() => {
+    let active = true;
+    void getRedirectResult(auth).then((credential) => {
+      if (active && credential) {
+        setUser(credential.user);
+        setProfile(createSessionProfile(credential.user));
+        notify('success', 'Signed In', 'Welcome to your private CLOUDVAULT SM workspace.');
+      }
+    }).catch((error: unknown) => {
+      if (active) {
+        const code = (error as { code?: string })?.code || '';
+        setAuthError(getSignInErrorMessage(code, error));
+      }
+    });
+    return () => { active = false; };
+  }, [notify]);
+
   const handleRefresh = useCallback(() => {
     if (user) {
       void loadWorkspaceData(user).catch((err) => {
@@ -560,6 +582,13 @@ function CloudVaultApp() {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-closed-by-user') {
         setAuthError('Sign-in window was closed before completing authentication.');
+      } else if (code === 'auth/popup-blocked') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+        } catch (redirectError) {
+          const redirectCode = (redirectError as { code?: string })?.code || '';
+          setAuthError(getSignInErrorMessage(redirectCode, redirectError));
+        }
       } else {
         setAuthError(getSignInErrorMessage(code, err));
       }
@@ -578,9 +607,7 @@ function CloudVaultApp() {
     if (code === 'auth/network-request-failed') {
       return 'Firebase could not reach Google. Check your connection and try again.';
     }
-    if (code === 'auth/popup-blocked') {
-      return 'Your browser blocked the Google sign-in window. Allow pop-ups for cloudvault-sm.vercel.app, then try again.';
-    }
+    if (code === 'auth/popup-blocked') return 'Google sign-in was blocked. Redirect sign-in could not start; please try again.';
     return error instanceof Error ? error.message : 'Unable to sign in right now.';
   }
 
