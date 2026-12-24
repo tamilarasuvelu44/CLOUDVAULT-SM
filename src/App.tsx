@@ -569,7 +569,9 @@ function CloudVaultApp() {
     setAuthLoading(true);
     setAuthError('');
     try {
-      await authPersistenceReady;
+      // Open the popup directly in the click handler. Awaiting Firebase's
+      // persistence setup first loses the browser's user activation and makes
+      // Chrome block the popup, forcing the less reliable redirect flow.
       const credential = await signInWithPopup(auth, googleProvider);
       setUser(credential.user);
       setProfile(createSessionProfile(credential.user));
