@@ -64,7 +64,7 @@ import {
 } from './lib/firebase';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { apiUrl, reportClientError } from './lib/apiClient';
+import { reportClientError } from './lib/apiClient';
 import {
   ensureUserProfile,
   markAllNotificationsRead,
@@ -448,7 +448,7 @@ function CloudVaultApp() {
       if (wsRes.status === 'fulfilled') setWorkspaces(wsRes.value.docs.map((d) => d.data() as WorkspaceRecord));
       if (cmtRes.status === 'fulfilled') setDocComments(cmtRes.value.docs.map((d) => d.data() as DocCommentRecord));
 
-      fetch(apiUrl('/api/health'))
+      fetch('/api/health')
         .then((r) => r.json() as Promise<{ virusTotalConfigured?: boolean }>)
         .then((h) => setVirusTotalConfigured(Boolean(h?.virusTotalConfigured)))
         .catch(() => {});
