@@ -55,7 +55,14 @@ import {
   PlugZap,
   Sparkles,
 } from 'lucide-react';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
+import {
+  auth,
+  authPersistenceReady,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from './lib/firebase';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { reportClientError } from './lib/apiClient';
@@ -125,6 +132,21 @@ import { ComplianceCenterView } from './components/ComplianceCenterView';
 import { PredictiveIntelligenceView } from './components/PredictiveIntelligenceView';
 import { IntegrationsView } from './components/IntegrationsView';
 import { CollaborationView } from './components/CollaborationView';
+
+function createSessionProfile(activeUser: User): UserProfile {
+  return {
+    uid: activeUser.uid,
+    email: activeUser.email || 'user@cloudvault.local',
+    displayName: activeUser.displayName || activeUser.email?.split('@')[0] || 'Vault Member',
+    photoURL: activeUser.photoURL || '',
+    theme: 'dark',
+    storageQuotaBytes: 5 * 1024 * 1024 * 1024,
+    usedStorageBytes: 0,
+    aiConsent: false,
+    notificationsEnabled: true,
+    shareAlertsEnabled: true,
+  };
+}
 
 const NAV_GROUPS: Array<{
   label: string;
@@ -303,18 +325,7 @@ function CloudVaultApp() {
   const loadWorkspaceData = useCallback(async (activeUser: User) => {
     const uid = activeUser.uid;
     setDataLoading(true);
-    const sessionProfile: UserProfile = {
-      uid,
-      email: activeUser.email || 'user@cloudvault.local',
-      displayName: activeUser.displayName || activeUser.email?.split('@')[0] || 'Vault Member',
-      photoURL: activeUser.photoURL || '',
-      theme: 'dark',
-      storageQuotaBytes: 5 * 1024 * 1024 * 1024,
-      usedStorageBytes: 0,
-      aiConsent: false,
-      notificationsEnabled: true,
-      shareAlertsEnabled: true,
-    };
+    const sessionProfile = createSessionProfile(activeUser);
     // Auth success should enter the workspace immediately. Replace this
     // session-only profile with Firestore data as soon as it is available.
     setProfile(sessionProfile);
@@ -494,10 +505,18 @@ function CloudVaultApp() {
 
   // Auth listener
   useEffect(() => {
-    void getRedirectResult(auth).catch((err: unknown) => {
-      const code = (err as { code?: string })?.code || '';
-      setAuthError(getSignInErrorMessage(code, err));
-    });
+    void getRedirectResult(auth)
+      .then((credential) => {
+        if (credential?.user) {
+          setUser(credential.user);
+          setProfile(createSessionProfile(credential.user));
+          setAuthReady(true);
+        }
+      })
+      .catch((err: unknown) => {
+        const code = (err as { code?: string })?.code || '';
+        setAuthError(getSignInErrorMessage(code, err));
+      });
 
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
@@ -545,7 +564,11 @@ function CloudVaultApp() {
     setAuthLoading(true);
     setAuthError('');
     try {
-      await signInWithPopup(auth, googleProvider);
+      await authPersistenceReady;
+      const credential = await signInWithPopup(auth, googleProvider);
+      setUser(credential.user);
+      setProfile(createSessionProfile(credential.user));
+      setAuthReady(true);
       notify('success', 'Signed In', 'Welcome to your private CLOUDVAULT SM workspace.');
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
@@ -553,6 +576,7 @@ function CloudVaultApp() {
         setAuthError('Sign-in window was closed before completing authentication.');
       } else if (code === 'auth/popup-blocked') {
         try {
+          await authPersistenceReady;
           await signInWithRedirect(auth, googleProvider);
           return;
         } catch (redirectErr) {
