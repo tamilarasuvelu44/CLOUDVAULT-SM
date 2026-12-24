@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -464,6 +466,11 @@ function CloudVaultApp() {
 
   // Auth listener
   useEffect(() => {
+    void getRedirectResult(auth).catch((err: unknown) => {
+      const code = (err as { code?: string })?.code || '';
+      setAuthError(getSignInErrorMessage(code, err));
+    });
+
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);
@@ -517,13 +524,32 @@ function CloudVaultApp() {
       if (code === 'auth/popup-closed-by-user') {
         setAuthError('Sign-in window was closed before completing authentication.');
       } else if (code === 'auth/popup-blocked') {
-        setAuthError('Browser blocked the sign-in popup. Please allow popups for this site and try again.');
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          const redirectCode = (redirectErr as { code?: string })?.code || '';
+          setAuthError(getSignInErrorMessage(redirectCode, redirectErr));
+        }
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Unable to sign in right now.');
+        setAuthError(getSignInErrorMessage(code, err));
       }
     } finally {
       setAuthLoading(false);
     }
+  }
+
+  function getSignInErrorMessage(code: string, error: unknown): string {
+    if (code === 'auth/unauthorized-domain') {
+      return `This site (${window.location.hostname}) is not authorized for Firebase sign-in. Add it under Firebase Authentication → Settings → Authorized domains.`;
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return 'Google sign-in is disabled for this Firebase project. Enable Google under Firebase Authentication → Sign-in method.';
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Firebase could not reach Google. Check your connection and try again.';
+    }
+    return error instanceof Error ? error.message : 'Unable to sign in right now.';
   }
 
   async function handleSignOut() {
