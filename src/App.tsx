@@ -273,6 +273,7 @@ function CloudVaultApp() {
   const [shareTarget, setShareTarget] = useState<VaultFileRecord | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const notifRef = useRef<HTMLDivElement | null>(null);
+  const pendingAuthenticatedUserRef = useRef<User | null>(null);
 
   // Apply .dark class to <html>
   useEffect(() => {
@@ -508,7 +509,8 @@ function CloudVaultApp() {
       // Firebase can deliver an initial null observer event while a popup or
       // redirect result has already populated auth.currentUser. Do not let that
       // stale event clear a valid session and send the user back to the landing page.
-      const resolvedUser = currentUser ?? auth.currentUser;
+      const resolvedUser = currentUser ?? auth.currentUser ?? pendingAuthenticatedUserRef.current;
+      if (currentUser) pendingAuthenticatedUserRef.current = null;
       if (!currentUser && resolvedUser) {
         setUser(resolvedUser);
         setProfile((previous) => previous ?? createSessionProfile(resolvedUser));
@@ -555,6 +557,7 @@ function CloudVaultApp() {
     let active = true;
     void getRedirectResult(auth).then((credential) => {
       if (active && credential) {
+        pendingAuthenticatedUserRef.current = credential.user;
         setUser(credential.user);
         setProfile(createSessionProfile(credential.user));
         notify('success', 'Signed In', 'Welcome to your private CLOUDVAULT SM workspace.');
@@ -584,6 +587,7 @@ function CloudVaultApp() {
       // persistence setup first loses the browser's user activation and makes
       // Chrome block the popup, forcing the less reliable redirect flow.
       const credential = await signInWithPopup(auth, googleProvider);
+      pendingAuthenticatedUserRef.current = credential.user;
       setUser(credential.user);
       setProfile(createSessionProfile(credential.user));
       setAuthReady(true);
@@ -623,6 +627,7 @@ function CloudVaultApp() {
 
   async function handleSignOut() {
     try {
+      pendingAuthenticatedUserRef.current = null;
       await signOut(auth);
       setSection('overview');
       setCurrentFolderId('root');
