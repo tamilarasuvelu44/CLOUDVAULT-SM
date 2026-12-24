@@ -303,8 +303,36 @@ function CloudVaultApp() {
   const loadWorkspaceData = useCallback(async (activeUser: User) => {
     const uid = activeUser.uid;
     setDataLoading(true);
+    const sessionProfile: UserProfile = {
+      uid,
+      email: activeUser.email || 'user@cloudvault.local',
+      displayName: activeUser.displayName || activeUser.email?.split('@')[0] || 'Vault Member',
+      photoURL: activeUser.photoURL || '',
+      theme: 'dark',
+      storageQuotaBytes: 5 * 1024 * 1024 * 1024,
+      usedStorageBytes: 0,
+      aiConsent: false,
+      notificationsEnabled: true,
+      shareAlertsEnabled: true,
+    };
+    // Auth success should enter the workspace immediately. Replace this
+    // session-only profile with Firestore data as soon as it is available.
+    setProfile(sessionProfile);
     try {
-      const userProfile = await ensureUserProfile();
+      let userProfile;
+      try {
+        userProfile = await ensureUserProfile();
+      } catch (error) {
+        // Firestore can be unavailable even after Firebase Auth succeeds. Keep
+        // the authenticated user inside the workspace and let them retry data.
+        setProfile(sessionProfile);
+        notify(
+          'error',
+          'Signed in, but vault data is unavailable',
+          error instanceof Error ? error.message : 'Check Firestore access, then choose Retry.',
+        );
+        return;
+      }
       setProfile(userProfile);
       setTheme(userProfile.theme === 'light' ? 'light' : 'dark');
 
