@@ -505,10 +505,20 @@ function CloudVaultApp() {
   // Auth listener
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
+      // Firebase can deliver an initial null observer event while a popup or
+      // redirect result has already populated auth.currentUser. Do not let that
+      // stale event clear a valid session and send the user back to the landing page.
+      const resolvedUser = currentUser ?? auth.currentUser;
+      if (!currentUser && resolvedUser) {
+        setUser(resolvedUser);
+        setProfile((previous) => previous ?? createSessionProfile(resolvedUser));
+        setAuthReady(true);
+        return;
+      }
+      setUser(resolvedUser);
       setAuthReady(true);
-      if (currentUser) {
-        void loadWorkspaceData(currentUser).catch((err) => {
+      if (resolvedUser) {
+        void loadWorkspaceData(resolvedUser).catch((err) => {
           notify('error', 'Failed to load vault', err instanceof Error ? err.message : 'Please reload.');
         });
       } else {
@@ -667,13 +677,16 @@ function CloudVaultApp() {
   );
   const quotaBytes = profile?.storageQuotaBytes || 5 * 1024 * 1024 * 1024;
   const usagePct = Math.min(100, Math.round((usedBytes / quotaBytes) * 100));
+  // auth.currentUser may already be populated one render before the observer
+  // callback. Use it to keep the workspace route stable during that handoff.
+  const activeUser = user ?? auth.currentUser;
 
   // Route 1: Direct share viewer
   if (shareToken) {
     return (
       <ShareViewer
         token={shareToken}
-        viewerEmail={user?.email}
+        viewerEmail={activeUser?.email}
         onExit={() => {
           const url = new URL(window.location.href);
           url.searchParams.delete('share');
@@ -703,7 +716,7 @@ function CloudVaultApp() {
   }
 
   // Route 2: Starting Page (uses the uploaded artwork seamlessly)
-  if (!user) {
+  if (!activeUser) {
     return (
       <>
         <LandingPage
@@ -951,16 +964,16 @@ function CloudVaultApp() {
               className="hidden md:flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Account settings"
             >
-              {user.photoURL ? (
+              {activeUser.photoURL ? (
                 <img
-                  src={user.photoURL}
+                  src={activeUser.photoURL}
                   alt={profile?.displayName || 'User'}
                   referrerPolicy="no-referrer"
                   className="w-7 h-7 rounded-full object-cover"
                 />
               ) : (
                 <span className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center">
-                  {(profile?.displayName || user.email || 'U')[0].toUpperCase()}
+                  {(profile?.displayName || activeUser.email || 'U')[0].toUpperCase()}
                 </span>
               )}
               <span className="text-xs font-medium max-w-[110px] truncate">
