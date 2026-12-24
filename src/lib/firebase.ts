@@ -1,10 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import {
-  browserLocalPersistence,
-  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
-  setPersistence,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -32,10 +29,6 @@ const app = initializeApp(resolvedFirebaseConfig);
 // Pass explicit firestoreDatabaseId so Firestore connects to the provisioned Enterprise DB
 export const db = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const authPersistenceReady = setPersistence(auth, browserLocalPersistence).catch((error) => {
-  console.warn('Local auth persistence unavailable; using session persistence.', error);
-  return setPersistence(auth, browserSessionPersistence);
-});
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 

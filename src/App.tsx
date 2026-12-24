@@ -57,7 +57,6 @@ import {
 } from 'lucide-react';
 import {
   auth,
-  authPersistenceReady,
   db,
   googleProvider,
   handleFirestoreError,
@@ -505,12 +504,10 @@ function CloudVaultApp() {
 
   // Auth listener
   useEffect(() => {
-    // Firebase must restore the same persistence mode before it consumes a
-    // redirect credential. Otherwise the redirect can finish at Google and
-    // return here with no current user, which looks like a successful sign-in
-    // followed by a bounce back to the landing page.
-    void authPersistenceReady
-      .then(() => getRedirectResult(auth))
+    // Let Firebase finish its default browser-auth initialization without
+    // waiting on a separate persistence mutation. A stalled persistence write
+    // must not hold the entire app behind the boot screen.
+    void getRedirectResult(auth)
       .then((credential) => {
         if (credential?.user) {
           setUser(credential.user);
@@ -583,7 +580,6 @@ function CloudVaultApp() {
         setAuthError('Sign-in window was closed before completing authentication.');
       } else if (code === 'auth/popup-blocked') {
         try {
-          await authPersistenceReady;
           await signInWithRedirect(auth, googleProvider);
           return;
         } catch (redirectErr) {
