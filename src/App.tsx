@@ -505,7 +505,12 @@ function CloudVaultApp() {
 
   // Auth listener
   useEffect(() => {
-    void getRedirectResult(auth)
+    // Firebase must restore the same persistence mode before it consumes a
+    // redirect credential. Otherwise the redirect can finish at Google and
+    // return here with no current user, which looks like a successful sign-in
+    // followed by a bounce back to the landing page.
+    void authPersistenceReady
+      .then(() => getRedirectResult(auth))
       .then((credential) => {
         if (credential?.user) {
           setUser(credential.user);
