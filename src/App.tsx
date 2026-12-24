@@ -560,6 +560,7 @@ function CloudVaultApp() {
         pendingAuthenticatedUserRef.current = credential.user;
         setUser(credential.user);
         setProfile(createSessionProfile(credential.user));
+        setAuthReady(true);
         notify('success', 'Signed In', 'Welcome to your private CLOUDVAULT SM workspace.');
       }
     }).catch((error: unknown) => {
